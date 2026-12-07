@@ -146,8 +146,12 @@ class ChatDiaryController extends ChangeNotifier {
       var chatSession = await read();
       if (cancelled()) return ChatDiaryLoadResult.cancelled;
       if (chatSession == null && newChatId != null) {
+        await ref.read(aiEnabledStatusProvider.future);
+        if (cancelled()) return ChatDiaryLoadResult.cancelled;
+        if (!ref.read(aiEnabledProvider)) return ChatDiaryLoadResult.missing;
         final stored = await settingsStore.read(vaultSession);
         if (cancelled()) return ChatDiaryLoadResult.cancelled;
+        if (!ref.read(aiEnabledProvider)) return ChatDiaryLoadResult.missing;
         final connectionConfig = stored.connection.activeConfig
             .captureRequestSnapshot();
         final now = DateTime.now();
@@ -186,11 +190,21 @@ class ChatDiaryController extends ChangeNotifier {
       }
       if (needsSave) await persist(throwOnError: true);
       if (cancelled()) return ChatDiaryLoadResult.cancelled;
-      unawaited(
-        _chatStore
-            .cleanupRemoteFiles(vaultSession, settingsStore.readApiKey)
-            .onError((_, _) => false),
-      );
+      bool canRetryCleanup() =>
+          !_disposed &&
+          identical(_vaultSession, vaultSession) &&
+          ref.read(aiEnabledProvider);
+      if (canRetryCleanup()) {
+        unawaited(
+          _chatStore
+              .cleanupRemoteFiles(
+                vaultSession,
+                settingsStore.readApiKey,
+                shouldContinue: canRetryCleanup,
+              )
+              .onError((_, _) => false),
+        );
+      }
       notifyListeners();
       return ChatDiaryLoadResult.loaded;
     } on FormatException {
@@ -615,7 +629,7 @@ class ChatDiaryController extends ChangeNotifier {
       readApiKey: () =>
           ref.read(aiSettingsStoreProvider).readApiKey(connectionConfig),
     );
-    _ensureOperationIsCurrent(operationVersion);
+    _ensureAiOperationIsCurrent(operationVersion);
     if (_client == null ||
         key != _clientApiKey ||
         !sameAiClient(_clientConfig, connectionConfig)) {
@@ -633,6 +647,13 @@ class ChatDiaryController extends ChangeNotifier {
       );
     }
     return _client!;
+  }
+
+  void _ensureAiOperationIsCurrent(int operationVersion) {
+    _ensureOperationIsCurrent(operationVersion);
+    if (!ref.read(aiEnabledProvider)) {
+      throw const AiFailure(AiErrorCode.configuration);
+    }
   }
 
   String _protectedMessageText(
@@ -1185,7 +1206,7 @@ class ChatDiaryController extends ChangeNotifier {
         assistantMessage.systemPromptSnapshot = request.internalInstructions;
       }
       await persist(throwOnError: true);
-      _ensureOperationIsCurrent(operationVersion);
+      _ensureAiOperationIsCurrent(operationVersion);
       await for (final delta in client.reply(request)) {
         _ensureOperationIsCurrent(operationVersion);
         assistantMessage.outboundText += delta;
@@ -1296,7 +1317,7 @@ class ChatDiaryController extends ChangeNotifier {
       );
       privacy.registerRestoreTokensFromRequest(request.automaticTokenIds);
       await persist(throwOnError: true);
-      _ensureOperationIsCurrent(operationVersion);
+      _ensureAiOperationIsCurrent(operationVersion);
       await for (final delta in client.reply(request)) {
         _ensureOperationIsCurrent(operationVersion);
         if (!writing && delta.isNotEmpty) {

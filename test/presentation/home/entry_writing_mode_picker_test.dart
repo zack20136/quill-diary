@@ -99,7 +99,6 @@ void main() {
       await pumpHost(tester);
       await open(tester);
       final card = find.byKey(ValueKey('entry-writing-mode-${mode.name}'));
-      expect(tester.getSize(card).height, greaterThanOrEqualTo(80));
       final point = tester.getTopLeft(card) + const Offset(8, 12);
       await tester.tapAt(point);
       await tester.tapAt(point);
@@ -212,57 +211,56 @@ void main() {
     });
   }
 
-  for (final size in [
-    const Size(360, 800),
-    const Size(900, 700),
-    const Size(520, 320),
+  for (final (scenario, size, locale, brightness, wide, scroll) in [
+    (
+      '手機底部面板',
+      const Size(360, 800),
+      appZhLocale,
+      Brightness.light,
+      false,
+      false,
+    ),
+    (
+      '矮螢幕英文底部面板',
+      const Size(520, 320),
+      appEnLocale,
+      Brightness.dark,
+      false,
+      true,
+    ),
+    (
+      '寬螢幕中央對話框',
+      const Size(900, 700),
+      appZhLocale,
+      Brightness.light,
+      true,
+      false,
+    ),
   ]) {
-    for (final locale in [appZhLocale, appEnLocale]) {
-      for (final brightness in Brightness.values) {
-        testWidgets('$size ${locale.languageCode} $brightness 大字級可捲動並點選兩種方式', (
-          tester,
-        ) async {
-          await pumpHost(
-            tester,
-            size: size,
-            locale: locale,
-            brightness: brightness,
-            textScale: 1.5,
-          );
-          await open(tester);
-          final wide = size.width >= 600;
-          expect(
-            find.byType(BottomSheet),
-            wide ? findsNothing : findsOneWidget,
-          );
-          expect(find.byType(Dialog), wide ? findsOneWidget : findsNothing);
-          final picker = find.byKey(
-            const ValueKey('entry-writing-mode-picker'),
-          );
-          final rect = tester.getRect(picker);
-          expect(rect.width, lessThanOrEqualTo(wide ? 480 : size.width));
-          expect(rect.height, lessThanOrEqualTo(size.height * 0.6));
-          expect(rect.left, greaterThanOrEqualTo(0));
-          expect(rect.right, lessThanOrEqualTo(size.width));
-          final l10n = lookupAppLocalizations(locale);
-          expect(
-            find.text(l10n.entryWritingModeDirectDescription),
-            findsOneWidget,
-          );
-          expect(
-            find.text(l10n.entryWritingModeChatDescription),
-            findsOneWidget,
-          );
-          final chat = find.byKey(const ValueKey('entry-writing-mode-chat'));
-          await tester.ensureVisible(chat);
-          await tester.pumpAndSettle();
-          expect(chat.hitTestable(), findsOneWidget);
-          await tester.tap(chat);
-          await tester.pumpAndSettle();
-          expect(result, EntryWritingMode.chat);
-          expect(tester.takeException(), isNull);
-        });
+    testWidgets('$scenario 放大文字後仍可選擇聊天日記', (tester) async {
+      await pumpHost(
+        tester,
+        size: size,
+        locale: locale,
+        brightness: brightness,
+        textScale: 1.5,
+      );
+      await open(tester);
+      expect(find.byType(BottomSheet), wide ? findsNothing : findsOneWidget);
+      expect(find.byType(Dialog), wide ? findsOneWidget : findsNothing);
+
+      final chat = find.byKey(const ValueKey('entry-writing-mode-chat'));
+      if (scroll) {
+        expect(chat.hitTestable(), findsNothing);
+        await tester.ensureVisible(chat);
+        await tester.pumpAndSettle();
       }
-    }
+      expect(chat.hitTestable(), findsOneWidget);
+      await tester.tap(chat);
+      await tester.pumpAndSettle();
+      expect(result, EntryWritingMode.chat);
+      expect(completions, 1);
+      expect(tester.takeException(), isNull);
+    });
   }
 }

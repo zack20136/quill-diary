@@ -56,14 +56,14 @@ Future<bool> completeChatDiaryAfterEntrySave(
   required UnlockedVaultSession session,
   void Function()? onRemoteCleanupIncomplete,
 }) async {
+  final context = ref.context;
   final store = ref.read(chatDiaryStoreProvider);
-  var completed = true;
+  final keyFor = ref.read(aiSettingsStoreProvider).readApiKey;
   try {
     await store.complete(chatId, entryId, session);
   } on Object {
-    completed = false;
+    return false;
   }
-  final keyFor = ref.read(aiSettingsStoreProvider).readApiKey;
   unawaited(
     store.cleanupRemoteFiles(session, keyFor, chatId: chatId).then((
       bool cleaned,
@@ -71,11 +71,11 @@ Future<bool> completeChatDiaryAfterEntrySave(
       if (!cleaned) onRemoteCleanupIncomplete?.call();
     }, onError: (_, _) => onRemoteCleanupIncomplete?.call()),
   );
-  if (completed) {
+  if (context.mounted) {
     ref
         .read(chatDiaryGenerationsProvider.notifier)
         .forget(session.vaultId, chatId);
     ref.invalidate(chatDiaryDraftsProvider);
   }
-  return completed;
+  return true;
 }

@@ -6,7 +6,6 @@ import 'package:material_ui/material_ui.dart';
 import 'package:quill_diary/application/ai/ai_connection_providers.dart';
 import 'package:quill_diary/application/ai/ai_prompt_localizations.dart';
 import 'package:quill_diary/application/ai/ai_prompts.dart';
-import 'package:quill_diary/application/session/app_session_controller.dart';
 import 'package:quill_diary/application/session/session_providers.dart';
 import 'package:quill_diary/application/session/session_state.dart';
 import 'package:quill_diary/application/settings/personalization_providers.dart';
@@ -28,16 +27,9 @@ import 'package:quill_diary/shared/presentation/widgets/app_dialog_shell.dart';
 import '../../helpers/ai/ai_test_helpers.dart';
 import '../../helpers/preferences/in_memory_user_preferences.dart';
 import '../../helpers/presentation/settings/settings_test_scope.dart';
+import '../../helpers/session/fixed_app_session.dart';
 import '../../helpers/shared/test_l10n.dart';
 import '../../helpers/shared/widget_test_app.dart';
-
-class _SettingsSession extends AppSessionController {
-  @override
-  AppSessionState build() => const AppSessionState(
-    status: AppLockStatus.unlocked,
-    session: UnlockedVaultSession(vaultId: 'vault', trustedDevice: true),
-  );
-}
 
 void main() {
   late OverviewAiSettingsStore store;
@@ -52,7 +44,11 @@ void main() {
         overrides: [
           userPreferencesProvider.overrideWithValue(InMemoryUserPreferences()),
           aiSettingsStoreProvider.overrideWithValue(store),
-          appSessionProvider.overrideWith(_SettingsSession.new),
+          appSessionProvider.overrideWith(
+            () => FixedAppSession.unlocked(
+              const UnlockedVaultSession(vaultId: 'vault', trustedDevice: true),
+            ),
+          ),
           aiClientFactoryProvider.overrideWithValue((connectionConfig, key) {
             networkCalls++;
             return lastClient = FakeAiClient(connectionConfig)
@@ -389,28 +385,49 @@ void main() {
       expect(store.keys[store.settings.connectionFor(a).credentialId], 'key-a');
       expect(tester.takeException(), isNull);
     });
-    testWidgets('設定讀取失敗可重試，重試成功後才可儲存', (tester) async {
-      final read = Completer<void>();
-      store.readGate = read.future;
-      await tester.pumpWidget(app());
-      await tester.tap(find.text('AI 設定'));
-      await tester.pump();
-      read.completeError(StateError('測試讀取失敗'));
-      await tester.pumpAndSettle();
-      final retry = find.widgetWithText(
-        FilledButton,
-        testL10n.commonActionRetry,
-      );
-      final save = find.widgetWithText(FilledButton, testL10n.aiSaveSettings);
-      expect(retry.hitTestable(), findsOneWidget);
-      expect(save, findsNothing);
-      store.readGate = null;
-      await tester.tap(retry);
-      await tester.pumpAndSettle();
-      expect(retry, findsNothing);
-      expect(tester.widget<FilledButton>(save).onPressed, isNotNull);
-      expect(networkCalls, 0);
-    });
+    for (final savedEnabled in [true, false]) {
+      final savedState = savedEnabled ? '開啟' : '關閉';
+      testWidgets('設定讀取失敗後重試成功，恢復已保存的「$savedState」狀態', (tester) async {
+        final read = Completer<void>();
+        store
+          ..aiEnabled = savedEnabled
+          ..readGate = read.future;
+        await tester.pumpWidget(app());
+        await tester.tap(find.text(testL10n.aiSettings));
+        await tester.pump();
+        read.completeError(StateError('測試讀取失敗'));
+        await tester.pumpAndSettle();
+        final container = ProviderScope.containerOf(
+          tester.element(find.byType(AiConnectionSettingsDialog)),
+        );
+        final retry = find.widgetWithText(
+          FilledButton,
+          testL10n.commonActionRetry,
+        );
+        final save = find.widgetWithText(FilledButton, testL10n.aiSaveSettings);
+        expect(retry.hitTestable(), findsOneWidget);
+        expect(save, findsNothing);
+        expect(container.read(aiEnabledStatusProvider).hasError, isTrue);
+
+        store.readGate = null;
+        await tester.tap(retry);
+        await tester.pumpAndSettle();
+
+        expect(retry, findsNothing);
+        expect(tester.widget<FilledButton>(save).onPressed, isNotNull);
+        expect(
+          container.read(aiEnabledStatusProvider).asData?.value,
+          savedEnabled,
+        );
+        final testConnection = find.byKey(const ValueKey('ai-test-openai'));
+        await tester.ensureVisible(testConnection);
+        expect(
+          tester.widget<AppActionButton>(testConnection).onPressed,
+          savedEnabled ? isNotNull : isNull,
+        );
+        expect(networkCalls, 0);
+      });
+    }
     for (final readingKey in [false, true]) {
       testWidgets('${readingKey ? '金鑰' : '設定'}讀取尚未完成就關閉，不繼續讀取或顯示晚到訊息', (
         tester,
@@ -451,6 +468,35 @@ void main() {
       expect(store.keys, isEmpty);
       expect(networkCalls, 0);
     });
+
+    testWidgets('連線設定寫入失敗保留已存金鑰，原視窗可重試保存', (tester) async {
+      store.keys['openai'] = 'existing-synthetic-key';
+      store.failSettingsWrites = true;
+      await open(tester);
+      final key = find.byKey(const ValueKey('ai-api-key-openai'));
+      await tester.ensureVisible(key);
+      await tester.enterText(key, 'updated-synthetic-key');
+      final save = find.widgetWithText(FilledButton, testL10n.aiSaveSettings);
+
+      await tester.tap(save);
+      await tester.pumpAndSettle();
+      expect(find.byType(AiConnectionSettingsDialog), findsOneWidget);
+      expect(find.text(testL10n.aiErrorStorage), findsOneWidget);
+      expect(store.keys['openai'], 'existing-synthetic-key');
+      expect(
+        tester.widget<TextField>(key).controller!.text,
+        'updated-synthetic-key',
+      );
+
+      store.failSettingsWrites = false;
+      await tester.pump(const Duration(seconds: 5));
+      await tester.pumpAndSettle();
+      await tester.tap(save);
+      await tester.pumpAndSettle();
+      expect(find.byType(AiConnectionSettingsDialog), findsNothing);
+      expect(store.keys['openai'], 'updated-synthetic-key');
+    });
+
     testWidgets('切換 Custom 網址不沿用其他目的地的金鑰，取消不寫入', (tester) async {
       const connectionConfig = AiConnectionConfig(
         provider: AiProvider.custom,
@@ -1616,6 +1662,22 @@ void main() {
   });
 
   group('版面', () {
+    testWidgets('已開啟的連線設定儲存後保留新切換的 AI 狀態', (tester) async {
+      store.keys['openai'] = 'synthetic-key';
+      await open(tester);
+      final dialog = find.byType(AiConnectionSettingsDialog);
+      final container = ProviderScope.containerOf(tester.element(dialog));
+      await container.read(aiEnabledStatusProvider.notifier).setEnabled(false);
+      await tester.pumpAndSettle();
+      final save = find.widgetWithText(FilledButton, testL10n.aiSaveSettings);
+      await tester.tap(save);
+      await tester.pumpAndSettle();
+      expect(dialog, findsNothing);
+      expect(store.aiEnabled, isFalse);
+      expect(container.read(aiEnabledProvider), isFalse);
+      expect(networkCalls, 0);
+    });
+
     testWidgets('AI 總開關只在設定首頁，關閉後仍能開啟與編輯 AI 設定', (tester) async {
       await tester.pumpWidget(
         // app() 覆寫的 appSessionProvider 必須在外層，AI 開關的 notifier 才會讀到解鎖的 session。
@@ -1640,7 +1702,20 @@ void main() {
       await tester.pumpAndSettle();
       expect(tester.widget<SwitchListTile>(toggle).value, isTrue);
       expect(tester.widget<SwitchListTile>(toggle).onChanged, isNotNull);
+      final writing = Completer<void>();
+      store.enabledWriteGate = writing.future;
       await tester.tap(toggle);
+      await tester.pump();
+      expect(tester.widget<SwitchListTile>(toggle).value, isFalse);
+      expect(tester.widget<SwitchListTile>(toggle).onChanged, isNull);
+      expect(
+        find.descendant(
+          of: toggle,
+          matching: find.byType(CircularProgressIndicator),
+        ),
+        findsOneWidget,
+      );
+      writing.complete();
       await tester.pumpAndSettle();
       expect(tester.widget<SwitchListTile>(toggle).value, isFalse);
       final open = appActionButton(testL10n.aiOpenSettings);

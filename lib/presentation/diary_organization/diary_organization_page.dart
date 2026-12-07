@@ -160,8 +160,19 @@ class _DiaryOrganizationPageState extends ConsumerState<DiaryOrganizationPage>
   Future<void> _load(UnlockedVaultSession vault) => _run(() async {
     final controller = _controller;
     await controller.load(vault);
+    if (!mounted || _loaded != vault || controller.draft == null) return;
+    try {
+      await ref.read(aiEnabledStatusProvider.future);
+    } on Object {
+      return;
+    }
     final current = controller.draft;
-    if (!mounted || _loaded != vault || current == null) return;
+    if (!mounted ||
+        _loaded != vault ||
+        current == null ||
+        !ref.read(aiEnabledProvider)) {
+      return;
+    }
     final connection = current.connection;
     final needsSettings =
         !connection.isConfigured ||
@@ -171,6 +182,7 @@ class _DiaryOrganizationPageState extends ConsumerState<DiaryOrganizationPage>
     if (!mounted ||
         _loaded != vault ||
         controller.draft != current ||
+        !ref.read(aiEnabledProvider) ||
         (WidgetsBinding.instance.lifecycleState != null &&
             WidgetsBinding.instance.lifecycleState !=
                 AppLifecycleState.resumed)) {
@@ -182,7 +194,9 @@ class _DiaryOrganizationPageState extends ConsumerState<DiaryOrganizationPage>
   Future<void> _send({String? message, int? turn}) async {
     _followTail = true;
     await _controller.sendMessage(message: message, retryTurn: turn);
-    if (mounted && _controller.error == AiErrorCode.configuration) {
+    if (mounted &&
+        ref.read(aiEnabledProvider) &&
+        _controller.error == AiErrorCode.configuration) {
       await _run(_settings);
     }
   }
@@ -190,7 +204,9 @@ class _DiaryOrganizationPageState extends ConsumerState<DiaryOrganizationPage>
   Future<void> _generate() async {
     _followTail = false;
     await _controller.generateDraft();
-    if (mounted && _controller.error == AiErrorCode.configuration) {
+    if (mounted &&
+        ref.read(aiEnabledProvider) &&
+        _controller.error == AiErrorCode.configuration) {
       await _run(_settings);
     }
   }

@@ -42,12 +42,6 @@ Widget chatDiaryNavigationApp({
 }) => ProviderScope(
   overrides: [
     userPreferencesProvider.overrideWithValue(InMemoryUserPreferences()),
-    effectiveAppSessionProvider.overrideWith(
-      (_) async => const AppSessionState(
-        status: AppLockStatus.unlocked,
-        session: UnlockedVaultSession(vaultId: 'vault', trustedDevice: true),
-      ),
-    ),
     appSessionProvider.overrideWith(ChatDiaryNavigationSession.new),
     aiClientFactoryProvider.overrideWithValue(
       clientFactory ?? (connectionConfig, _) => FakeAiClient(connectionConfig),

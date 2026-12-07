@@ -109,7 +109,6 @@ class _AiConnectionSettingsDialogState
   ChatDiaryPromptSettings _chatPrompts = const ChatDiaryPromptSettings();
   DiaryOrganizationPromptSettings _organizationPrompts =
       const DiaryOrganizationPromptSettings();
-  bool _aiEnabled = true;
   bool _hidePersonNames = true;
   bool _isLoadingSettings = true;
   bool _isSavingSettings = false;
@@ -186,6 +185,7 @@ class _AiConnectionSettingsDialogState
       }
       final stored = await store.read(session);
       if (!mounted || ref.read(appSessionProvider).session != session) return;
+      _retryAiEnabledIfReadFailed();
       var index = 1;
       for (var config in stored.connection.orderedConnections) {
         if (config.provider == AiProvider.custom &&
@@ -232,7 +232,6 @@ class _AiConnectionSettingsDialogState
           .connectionId;
       _chatPrompts = stored.chatDiaryPrompts;
       _organizationPrompts = stored.organizationPrompts;
-      _aiEnabled = stored.aiEnabled;
       _hidePersonNames =
           widget.initialHidePersonNames ?? stored.hidePersonNames;
       _refreshModelOrder();
@@ -244,6 +243,13 @@ class _AiConnectionSettingsDialogState
       if (mounted) {
         setState(() => _isLoadingSettings = false);
       }
+    }
+  }
+
+  void _retryAiEnabledIfReadFailed() {
+    final status = ref.read(aiEnabledStatusProvider);
+    if (status.hasError && !status.isLoading) {
+      ref.invalidate(aiEnabledStatusProvider);
     }
   }
 
@@ -286,7 +292,7 @@ class _AiConnectionSettingsDialogState
       if (!mounted || ref.read(appSessionProvider).session != session) return;
       _credentialsPendingDeletion.clear();
       ref.invalidate(aiConnectionReadyProvider);
-      ref.invalidate(aiEnabledProvider);
+      ref.invalidate(aiEnabledStatusProvider);
       _removedConnectionIds.clear();
       await _load();
     } on Object {
@@ -737,23 +743,24 @@ class _AiConnectionSettingsDialogState
         }
       }
       final store = ref.read(aiSettingsStoreProvider);
-      for (final credential in _credentials.values) {
-        await store.saveApiKey(credential.connectionConfig, credential.apiKey);
-      }
       await store.save(
         session,
         AiStoredSettings(
           connection: _settings(),
-          aiEnabled: _aiEnabled,
           hidePersonNames: _hidePersonNames,
           chatDiaryPrompts: _chatPrompts,
           organizationPrompts: _organizationPrompts,
         ),
+        apiKeys: {
+          for (final entry in _credentials.entries)
+            if (!_credentialsPendingDeletion.containsKey(entry.key))
+              entry.value.connectionConfig: entry.value.apiKey,
+          for (final credential in _credentialsPendingDeletion.values)
+            credential.connectionConfig: '',
+        },
         preserveSelectedPersona: true,
+        preserveAiEnabled: true,
       );
-      for (final credential in _credentialsPendingDeletion.values) {
-        await store.saveApiKey(credential.connectionConfig, '');
-      }
       _credentialsPendingDeletion.clear();
       if (!mounted) return;
       final initial = widget.initialConnection;
@@ -770,6 +777,7 @@ class _AiConnectionSettingsDialogState
           ? current.copyWith(model: initial.model)
           : initial;
       final chatConnection = chosen == null ? null : _usableForCaller(chosen);
+      _retryAiEnabledIfReadFailed();
       ref.invalidate(aiConnectionReadyProvider);
       Navigator.pop(
         context,

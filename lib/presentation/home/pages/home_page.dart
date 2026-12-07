@@ -20,6 +20,7 @@ import 'package:quill_diary/presentation/home/widgets/home_shared_widgets.dart';
 import 'package:quill_diary/presentation/home/widgets/home_tab_stack.dart';
 import 'package:quill_diary/presentation/onboarding/first_launch_home_pane.dart';
 import 'package:quill_diary/presentation/onboarding/onboarding_intro_dialog.dart';
+import 'package:quill_diary/shared/app_lifecycle.dart';
 import 'package:quill_diary/shared/navigation/app_routes.dart';
 import 'package:quill_diary/shared/presentation/app_feedback.dart';
 import 'package:quill_diary/shared/presentation/widgets/app_loading_state.dart';
@@ -32,31 +33,80 @@ class HomePage extends ConsumerStatefulWidget {
   ConsumerState<HomePage> createState() => _HomePageState();
 }
 
-class _HomePageState extends ConsumerState<HomePage> {
+class _HomePageState extends ConsumerState<HomePage>
+    with WidgetsBindingObserver {
   bool _openingWritingFlow = false;
+  bool _waitingForAiSettings = false;
+  int _writingFlowVersion = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    ref.listenManual(appSessionProvider, (previous, next) {
+      if (!next.isUnlocked || !identical(previous?.session, next.session)) {
+        _cancelWritingWait();
+      }
+    });
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (ModalRoute.isCurrentOf(context) == false) _cancelWritingWait();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (appLifecycleIsBackground(state) ||
+        state == AppLifecycleState.detached) {
+      _cancelWritingWait();
+    }
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  void _cancelWritingWait() {
+    if (!_waitingForAiSettings) return;
+    _writingFlowVersion++;
+    _waitingForAiSettings = false;
+    _openingWritingFlow = false;
+  }
+
   Future<void> _chooseWritingMode() async {
     if (_openingWritingFlow) return;
     final initialState = ref.read(effectiveAppSessionProvider).value;
     final session = initialState?.session;
     if (initialState?.isUnlocked != true || session == null) return;
+    bool canNavigate() {
+      if (ModalRoute.of(context)?.isCurrent != true) return false;
+      final current = ref.read(effectiveAppSessionProvider);
+      final lifecycle = WidgetsBinding.instance.lifecycleState;
+      return !current.isLoading &&
+          current.value?.isUnlocked == true &&
+          identical(current.value?.session, session) &&
+          (lifecycle == null || lifecycle == AppLifecycleState.resumed);
+    }
+
+    final version = ++_writingFlowVersion;
     _openingWritingFlow = true;
+    _waitingForAiSettings = true;
     try {
-      if (!mounted ||
-          ref.read(effectiveAppSessionProvider).value?.session != session) {
-        return;
+      try {
+        await ref.read(aiEnabledStatusProvider.future);
+      } on Object {
+        // 讀不到 AI 設定時，仍可直接寫日記。
       }
+      if (!mounted || version != _writingFlowVersion || !canNavigate()) return;
+      _waitingForAiSettings = false;
       final mode = ref.read(aiEnabledProvider)
           ? await showEntryWritingModePicker(context, session: session)
           : EntryWritingMode.direct;
-      if (!mounted || mode == null) return;
-      final current = ref.read(effectiveAppSessionProvider);
-      final lifecycle = WidgetsBinding.instance.lifecycleState;
-      if (current.isLoading ||
-          current.value?.isUnlocked != true ||
-          current.value?.session != session ||
-          (lifecycle != null && lifecycle != AppLifecycleState.resumed)) {
-        return;
-      }
+      if (!mounted || mode == null || !canNavigate()) return;
       switch (ref.read(aiEnabledProvider) ? mode : EntryWritingMode.direct) {
         case EntryWritingMode.direct:
           unawaited(context.push<void>(AppRoutes.editorRoute));
@@ -64,7 +114,10 @@ class _HomePageState extends ConsumerState<HomePage> {
           await startChatDiary(context, ref);
       }
     } finally {
-      _openingWritingFlow = false;
+      if (version == _writingFlowVersion) {
+        _waitingForAiSettings = false;
+        _openingWritingFlow = false;
+      }
     }
   }
 
@@ -125,6 +178,8 @@ class _HomePageState extends ConsumerState<HomePage> {
 
   @override
   Widget build(BuildContext context) {
+    // 解鎖後先載入，使用者點新增時可以共用同一次讀取。
+    ref.watch(aiEnabledStatusProvider);
     final AsyncValue<AppSessionState> sessionAsync = ref.watch(
       effectiveAppSessionProvider,
     );

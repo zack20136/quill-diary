@@ -670,7 +670,6 @@ class VaultPeopleService {
     UnlockedVaultSession session,
     _PeopleAnalyticsJob job,
   ) async {
-    await _indexDatabaseManager.openForSession(session);
     await _indexDatabaseManager.requireOpen().ensurePeopleAnalyticsTable();
     if (job.cancelled) {
       throw const _PeopleAnalyticsCancelled();

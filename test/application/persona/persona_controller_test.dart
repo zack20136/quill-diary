@@ -790,12 +790,12 @@ void main() {
   test('關閉 AI 保留確認材料，重新開啟前不送出分身請求', () async {
     await controller.prepare(testL10n);
     final preview = controller.preview;
-    await container.read(aiEnabledProvider.notifier).setEnabled(false);
+    await container.read(aiEnabledStatusProvider.notifier).setEnabled(false);
     await controller.generate();
     expect(controller.preview, same(preview));
     expect(controller.draft!.diaries.single.entryId, entryId);
     expect(client.calls, isEmpty);
-    await container.read(aiEnabledProvider.notifier).setEnabled(true);
+    await container.read(aiEnabledStatusProvider.notifier).setEnabled(true);
     expect(client.calls, isEmpty);
   });
 
@@ -1262,10 +1262,7 @@ void main() {
     await controller.generate();
 
     expect(client.calls, hasLength(1));
-    expect(
-      controller.draft!.candidate?[PersonaCardKind.memory]?.text,
-      memory,
-    );
+    expect(controller.draft!.candidate?[PersonaCardKind.memory]?.text, memory);
     expect(controller.draft!.candidate?[PersonaCardKind.tone]?.text, tone);
   });
 

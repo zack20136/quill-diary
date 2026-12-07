@@ -142,9 +142,10 @@ class _PersonaPageState extends ConsumerState<PersonaPage>
     if (session == null) return;
     final settings = await ref.read(aiSettingsStoreProvider).read(session);
     if (!mounted || !identical(_controller.session, session)) return;
-    setState(
-      () => _guidanceOverride = settings.chatDiaryPrompts.guidanceOverride,
-    );
+    setState(() {
+      _guidanceOverride = settings.chatDiaryPrompts.guidanceOverride;
+      _needsAiSettings = false;
+    });
   }
 
   void _dismissDialogs() {
@@ -218,8 +219,7 @@ class _PersonaPageState extends ConsumerState<PersonaPage>
       return;
     }
     await _loadGuidanceOverride();
-    if (!mounted) return;
-    setState(() => _needsAiSettings = false);
+    if (!mounted || !identical(_controller.session, session)) return;
     if (_controller.record == null) {
       await _controller.begin(PersonaUpdateTarget.both);
     } else if (_controller.draft != null) {
@@ -233,9 +233,6 @@ class _PersonaPageState extends ConsumerState<PersonaPage>
           identical(_controller.session, session)) {
         await _controller.prepare(context.l10n);
       }
-    }
-    if (mounted && identical(_controller.session, session)) {
-      setState(() => _needsAiSettings = false);
     }
   }
 
@@ -1819,6 +1816,14 @@ class _PersonaPageState extends ConsumerState<PersonaPage>
     if (controller.loading) {
       return const AppLoadingState(layout: AppLoadingStateLayout.page);
     }
+    if (controller.record == null &&
+        !controller.failed &&
+        !ref.watch(aiEnabledProvider)) {
+      final status = ref.watch(aiEnabledStatusProvider);
+      return status.isLoading
+          ? const AppLoadingState(layout: AppLoadingStateLayout.page)
+          : Center(child: Text(l.aiFeaturesDisabledHint));
+    }
     if (controller.failed && controller.record == null) {
       return Center(
         child: Padding(
@@ -1948,19 +1953,31 @@ class _PersonaPageState extends ConsumerState<PersonaPage>
       onPressed: disabled || !ref.watch(aiEnabledProvider)
           ? null
           : () => _run(() async {
+              final session = _controller.session;
               await _controller.persist();
+              if (!mounted ||
+                  !identical(_controller.session, session) ||
+                  !ref.read(aiEnabledProvider)) {
+                return;
+              }
               final cards = {
                 ...?_controller.record!.cards?.map(
                   (kind, value) => MapEntry(kind, value as PersonaCandidate),
                 ),
                 ...draft.candidate!,
               };
+              final connection = await _controller.selectedConnection();
+              if (!mounted ||
+                  !identical(_controller.session, session) ||
+                  !ref.read(aiEnabledProvider)) {
+                return;
+              }
               await _dialog<void>(
                 PersonaTrialPage(
                   personId: widget.personId,
                   personaId: _controller.record!.personaId,
                   cards: cards,
-                  connection: await _controller.selectedConnection(),
+                  connection: connection,
                 ),
               );
             }),

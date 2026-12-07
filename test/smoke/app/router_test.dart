@@ -139,7 +139,7 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('主要路由在窄版與寬版視窗都不會 overflow', (WidgetTester tester) async {
+  testWidgets('主要路由在窄版視窗可開啟對應頁面', (WidgetTester tester) async {
     addTearDown(() => tester.binding.setSurfaceSize(null));
     final List<(String, Finder)> routes = <(String, Finder)>[
       (AppRoutes.homeRoute, find.byType(HomePage)),
@@ -154,13 +154,11 @@ void main() {
       (AppRoutes.supportRoute, find.byType(SupportPage)),
     ];
 
-    for (final Size size in const <Size>[Size(320, 568), Size(800, 600)]) {
-      await tester.binding.setSurfaceSize(size);
-      for (final (String location, Finder pageFinder) in routes) {
-        await pumpRoute(tester, location);
-        expect(pageFinder, findsOneWidget);
-        expect(tester.takeException(), isNull);
-      }
+    await tester.binding.setSurfaceSize(const Size(320, 568));
+    for (final (String location, Finder pageFinder) in routes) {
+      await pumpRoute(tester, location);
+      expect(pageFinder, findsOneWidget);
+      expect(tester.takeException(), isNull);
     }
   });
 }

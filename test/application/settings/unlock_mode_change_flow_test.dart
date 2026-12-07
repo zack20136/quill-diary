@@ -1,8 +1,6 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:quill_diary/application/session/app_session_controller.dart';
 import 'package:quill_diary/application/session/session_providers.dart';
-import 'package:quill_diary/application/session/session_state.dart';
 import 'package:quill_diary/application/settings/unlock_mode_change_flow.dart';
 import 'package:quill_diary/application/vault/vault_providers.dart';
 import 'package:quill_diary/domain/security/unlocked_vault_session.dart';
@@ -11,27 +9,12 @@ import 'package:quill_diary/infrastructure/security/unlock_mode_change_service.d
 
 import '../../helpers/session/fake_app_lock_service.dart';
 import '../../helpers/session/fake_session_vault_repository.dart';
+import '../../helpers/session/fixed_app_session.dart';
 
 final _unlockModeChangeResultProvider = FutureProvider.family
     .autoDispose<UnlockModeChangeOutcome, AppUnlockMode>((Ref ref, mode) async {
       return applyUnlockModeChange(ref: ref, mode: mode);
     });
-
-class _LockedAppSession extends AppSessionController {
-  @override
-  AppSessionState build() =>
-      const AppSessionState(status: AppLockStatus.locked);
-}
-
-class _UnlockedAppSession extends AppSessionController {
-  _UnlockedAppSession(this._session);
-
-  final UnlockedVaultSession _session;
-
-  @override
-  AppSessionState build() =>
-      AppSessionState(status: AppLockStatus.unlocked, session: _session);
-}
 
 class _TrackingSessionVaultRepository extends FakeSessionVaultRepository {
   _TrackingSessionVaultRepository({required this.nextSession});
@@ -54,7 +37,7 @@ void main() {
     test('沒有解鎖中的 session 時回傳 requiresUnlockedSession', () async {
       final ProviderContainer container = ProviderContainer(
         overrides: [
-          appSessionProvider.overrideWith(_LockedAppSession.new),
+          appSessionProvider.overrideWith(FixedAppSession.locked),
           effectiveAppSessionProvider.overrideWith(
             (Ref ref) async => ref.watch(appSessionProvider),
           ),
@@ -94,7 +77,7 @@ void main() {
           appLockServiceProvider.overrideWithValue(appLock),
           vaultRepositoryProvider.overrideWithValue(repository),
           appSessionProvider.overrideWith(
-            () => _UnlockedAppSession(originalSession),
+            () => FixedAppSession.unlocked(originalSession),
           ),
           effectiveAppSessionProvider.overrideWith(
             (Ref ref) async => ref.watch(appSessionProvider),

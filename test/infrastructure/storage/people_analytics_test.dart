@@ -162,15 +162,10 @@ void main() {
       setup,
       markdownBody: '```\n小明\n```\n[網站](https://example.com/小明)',
     );
-    await harness.repository.closeUnlockedResources();
-    final IndexDatabaseManager manager = IndexDatabaseManager(
-      harness.pathStrategy,
-    );
-    final IndexDatabase database = await manager.openForSession(setup.session);
+    final IndexDatabase database = harness.indexDatabaseManager.requireOpen();
     await database.customStatement(
       'UPDATE entries_index SET body_visible_text = NULL;',
     );
-    await manager.close();
 
     final Map<String, PersonMentionStats> stats = await harness.repository
         .allPersonMentionStats(setup.session);
@@ -389,16 +384,11 @@ void main() {
     await harness.repository.allPersonMentionStats(setup.session);
     await harness.repository.setEntriesPinned(<String>[olderId], pinned: true);
 
-    await harness.repository.closeUnlockedResources();
-    final IndexDatabaseManager manager = IndexDatabaseManager(
-      harness.pathStrategy,
-    );
-    final IndexDatabase database = await manager.openForSession(setup.session);
+    final IndexDatabase database = harness.indexDatabaseManager.requireOpen();
     await database.customStatement(
       "UPDATE entry_people_analytics SET entry_date = '2099-01-01' WHERE entry_id = ?;",
       <Object?>[olderId],
     );
-    await manager.close();
 
     final List<DiaryEntrySummary> related = await harness.repository
         .relatedEntriesForPerson(setup.session, person.id);
@@ -440,11 +430,7 @@ void main() {
     );
 
     await harness.repository.allPersonMentionStats(setup.session);
-    await harness.repository.closeUnlockedResources();
-    final IndexDatabaseManager manager = IndexDatabaseManager(
-      harness.pathStrategy,
-    );
-    final IndexDatabase database = await manager.openForSession(setup.session);
+    final IndexDatabase database = harness.indexDatabaseManager.requireOpen();
     await database.customStatement(
       'UPDATE entries_index SET updated_at = ? WHERE id = ?;',
       <Object?>[
@@ -459,8 +445,6 @@ void main() {
         olderUpdatedId,
       ],
     );
-    await manager.close();
-
     final List<DiaryEntrySummary> related = await harness.repository
         .relatedEntriesForPerson(setup.session, person.id);
 
@@ -578,7 +562,7 @@ void main() {
     expect(metrics.workerStarts, 1);
   });
 
-  test('鎖定會等待分析工作停止且重新解鎖後可安全接續', () async {
+  test('鎖定後拒絕舊工作階段重開索引，重新解鎖後可接續分析', () async {
     final Person person = await harness.repository.createPerson(
       setup.session,
       PersonDraft(name: '小明'),
@@ -595,8 +579,17 @@ void main() {
     await harness.repository.closeUnlockedResources();
     await analysis;
 
+    await expectLater(
+      harness.repository.ensurePeopleAnalyticsReady(setup.session),
+      throwsStateError,
+    );
+    expect(harness.indexDatabaseManager.isOpen, isFalse);
+
+    final session = await harness.repository.unlockWithRecoveryKey(
+      setup.recoveryKey,
+    );
     final Map<String, PersonMentionStats> resumed = await harness.repository
-        .allPersonMentionStats(setup.session);
+        .allPersonMentionStats(session);
     expect(resumed[person.id]?.mentionedEntryCount, 1);
   });
 
@@ -605,12 +598,7 @@ void main() {
       setup.session,
       PersonDraft(name: '小明'),
     );
-    await harness.repository.closeUnlockedResources();
-    final IndexDatabaseManager manager = IndexDatabaseManager(
-      harness.pathStrategy,
-    );
-    addTearDown(manager.close);
-    final IndexDatabase database = await manager.openForSession(setup.session);
+    final IndexDatabase database = harness.indexDatabaseManager.requireOpen();
     await database.transaction(() async {
       for (var index = 0; index < 513; index++) {
         final String id = 'ent_${index.toString().padLeft(4, '0')}';
@@ -635,8 +623,6 @@ void main() {
         );
       }
     });
-    await manager.close();
-
     final Map<String, PersonMentionStats> stats = await harness.repository
         .allPersonMentionStats(setup.session);
     final PeopleAnalyticsDebugMetrics metrics =

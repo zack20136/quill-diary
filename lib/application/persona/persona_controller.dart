@@ -308,7 +308,17 @@ class PersonaController extends ChangeNotifier {
   }
 
   Future<void> begin(PersonaUpdateTarget target, {bool edit = false}) async {
-    if (busy || session == null) return;
+    final openingSession = session;
+    if (busy || openingSession == null) return;
+    if (ref.read(aiEnabledStatusProvider).isLoading) {
+      await ref.read(aiEnabledStatusProvider.future);
+    }
+    if (_disposed ||
+        busy ||
+        !identical(session, openingSession) ||
+        !ref.read(aiEnabledProvider)) {
+      return;
+    }
     final epoch = ++_epoch;
     final current = record;
     if (edit && current?.cards == null) {
@@ -356,6 +366,7 @@ class PersonaController extends ChangeNotifier {
           ),
       };
     }
+    if (!ref.read(aiEnabledProvider)) return;
     final nextRecord = PersonaRecord(
       vaultId: session!.vaultId,
       personId: personId,
@@ -891,7 +902,8 @@ class PersonaController extends ChangeNotifier {
 
   void _ensureJob(PersonaGenerationContext context, int epoch) {
     _ensure(epoch);
-    if (!identical(session, context.session) ||
+    if (!ref.read(aiEnabledProvider) ||
+        !identical(session, context.session) ||
         record?.personaId != context.personaId ||
         !identical(preview, context) ||
         draft?.target != context.updateTarget) {
@@ -1182,8 +1194,8 @@ class PersonaController extends ChangeNotifier {
           readApiKey: () =>
               ref.read(aiSettingsStoreProvider).readApiKey(connection),
         );
-        client = ref.read(aiClientFactoryProvider)(connection, key);
         _ensureJob(context, epoch);
+        client = ref.read(aiClientFactoryProvider)(connection, key);
         _client = client;
         materials = await _extractEvidence(
           context,

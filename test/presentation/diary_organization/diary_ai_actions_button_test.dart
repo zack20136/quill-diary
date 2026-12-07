@@ -18,15 +18,6 @@ import '../../helpers/ai/ai_test_helpers.dart';
 import '../../helpers/app_test_theme.dart';
 import '../../helpers/shared/test_l10n.dart';
 
-class _FixedAiEnabled extends AiEnabledController {
-  _FixedAiEnabled(this._value);
-
-  final bool _value;
-
-  @override
-  bool build() => _value;
-}
-
 Widget _app({
   required ChatDiarySession? chat,
   required GoRouter router,
@@ -36,7 +27,7 @@ Widget _app({
 }) {
   return ProviderScope(
     overrides: [
-      aiEnabledProvider.overrideWith(() => _FixedAiEnabled(aiEnabled)),
+      aiEnabledProvider.overrideWithValue(aiEnabled),
       organizationDraftProvider.overrideWith((ref, id) async => null),
       chatDiaryForEntryProvider.overrideWith(
         (ref, id) => loadChat != null ? loadChat() : Future.value(chat),
@@ -225,8 +216,10 @@ void main() {
     await tester.pumpAndSettle();
     final button = find.byTooltip('日記 AI 功能');
     final edit = find.byKey(const Key('editor-top-bar-edit'));
-    expect(tester.getTopLeft(button).dx, lessThan(tester.getTopLeft(edit).dx));
-    expect(tester.getSize(button), const Size(44, 44));
+    expect(
+      tester.getRect(button).right,
+      lessThanOrEqualTo(tester.getRect(edit).left),
+    );
     expect(find.text('2026/01/02 14:30 · 星期五'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });

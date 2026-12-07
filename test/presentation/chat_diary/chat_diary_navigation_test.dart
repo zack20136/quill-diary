@@ -42,19 +42,141 @@ import '../../helpers/vault/vault_test_harness.dart';
 
 enum _WritingFlowScenario { direct, chat, leaveDuringSave }
 
+enum _PendingWritingCancellation { lock, replaceVault, background, leaveHome }
+
 void main() {
-  testWidgets('AI 關閉時新增直接進一般編輯器，重新開啟後恢復選擇', (tester) async {
-    final store = OverviewChatDiaryStore();
-    final settings = OverviewAiSettingsStore();
-    final router = GoRouter(
-      routes: [
-        GoRoute(path: '/', builder: (_, _) => const HomePage()),
-        GoRoute(
-          path: AppRoutes.editorRoute,
-          builder: (_, _) => const Scaffold(body: Text('一般日記編輯器')),
+  for (final (settingsState, enabled, failReads, showPicker) in [
+    ('關閉', false, false, false),
+    ('開啟', true, false, true),
+    ('讀取失敗', true, true, false),
+  ]) {
+    testWidgets('冷啟動 AI 設定為$settingsState，載入期間只點一次也會進入正確入口', (tester) async {
+      final reading = Completer<void>();
+      final settings = OverviewAiSettingsStore()
+        ..aiEnabled = enabled
+        ..failReads = failReads
+        ..readGate = reading.future;
+      final store = OverviewChatDiaryStore();
+      final router = _newEntryRouter();
+      addTearDown(router.dispose);
+      await tester.pumpWidget(
+        chatDiaryNavigationApp(
+          router: router,
+          store: store,
+          connections: settings,
         ),
-      ],
+      );
+      await tester.pumpAndSettle();
+
+      final newEntry = find.byTooltip(testL10n.homeTooltipNewEntry);
+      final picker = find.byKey(const ValueKey('entry-writing-mode-picker'));
+      await tester.tap(newEntry);
+      await tester.pumpAndSettle();
+      expect(picker, findsNothing);
+      expect(router.state.uri.path, '/');
+      reading.complete();
+      await tester.pumpAndSettle();
+
+      expect(picker, showPicker ? findsOneWidget : findsNothing);
+      expect(router.state.uri.path, showPicker ? '/' : AppRoutes.editorRoute);
+      expect(store.storedChats, isEmpty);
+    });
+  }
+
+  testWidgets('等待 AI 設定時連點新增日記，讀取完成後只進入一次編輯器', (tester) async {
+    final reading = Completer<void>();
+    final router = _newEntryRouter();
+    addTearDown(router.dispose);
+    await tester.pumpWidget(
+      chatDiaryNavigationApp(
+        router: router,
+        store: OverviewChatDiaryStore(),
+        connections: OverviewAiSettingsStore()
+          ..aiEnabled = false
+          ..readGate = reading.future,
+      ),
     );
+    await tester.pumpAndSettle();
+
+    final newEntry = find.byTooltip(testL10n.homeTooltipNewEntry);
+    await tester.tap(newEntry);
+    await tester.tap(newEntry);
+    reading.complete();
+    await tester.pumpAndSettle();
+
+    expect(router.state.uri.path, AppRoutes.editorRoute);
+    router.pop();
+    await tester.pumpAndSettle();
+    expect(router.state.uri.path, AppRoutes.homeRoute);
+    expect(router.canPop(), isFalse);
+  });
+
+  for (final (scenario, label) in [
+    (_PendingWritingCancellation.lock, '鎖定'),
+    (_PendingWritingCancellation.replaceVault, '切換日記庫'),
+    (_PendingWritingCancellation.background, '進入背景'),
+    (_PendingWritingCancellation.leaveHome, '離開首頁'),
+  ]) {
+    testWidgets('等待 AI 設定時$label，讀取完成後取消先前的新增', (tester) async {
+      final reading = Completer<void>();
+      final router = _newEntryRouter();
+      addTearDown(router.dispose);
+      await tester.pumpWidget(
+        chatDiaryNavigationApp(
+          router: router,
+          store: OverviewChatDiaryStore(),
+          connections: OverviewAiSettingsStore()..readGate = reading.future,
+        ),
+      );
+      await tester.pumpAndSettle();
+      final container = ProviderScope.containerOf(
+        tester.element(find.byType(HomePage)),
+      );
+      final controller = container.read(appSessionProvider.notifier);
+      await tester.tap(find.byTooltip(testL10n.homeTooltipNewEntry));
+      await tester.pump();
+
+      switch (scenario) {
+        case _PendingWritingCancellation.lock:
+          controller.adoptBootstrapState(
+            const AppSessionState(status: AppLockStatus.locked),
+          );
+        case _PendingWritingCancellation.replaceVault:
+          controller.activateSession(
+            const UnlockedVaultSession(vaultId: 'other', trustedDevice: true),
+          );
+        case _PendingWritingCancellation.background:
+          for (final state in [
+            AppLifecycleState.inactive,
+            AppLifecycleState.hidden,
+            AppLifecycleState.paused,
+            AppLifecycleState.hidden,
+            AppLifecycleState.inactive,
+            AppLifecycleState.resumed,
+          ]) {
+            tester.binding.handleAppLifecycleStateChanged(state);
+          }
+        case _PendingWritingCancellation.leaveHome:
+          unawaited(router.push<void>('/other'));
+          await tester.pumpAndSettle();
+          router.pop();
+      }
+      reading.complete();
+      await tester.pumpAndSettle();
+
+      expect(router.state.uri.path, '/');
+      expect(
+        find.byKey(const ValueKey('entry-writing-mode-picker')),
+        findsNothing,
+      );
+      expect(tester.takeException(), isNull);
+    });
+  }
+
+  testWidgets('在同一次執行期間重新開啟 AI 後恢復寫作方式選擇', (tester) async {
+    final store = OverviewChatDiaryStore();
+    final settings = OverviewAiSettingsStore()..aiEnabled = false;
+    final router = _newEntryRouter();
     addTearDown(router.dispose);
     await tester.pumpWidget(
       chatDiaryNavigationApp(
@@ -67,17 +189,7 @@ void main() {
     final container = ProviderScope.containerOf(
       tester.element(find.byType(HomePage)),
     );
-    await container.read(aiEnabledProvider.notifier).setEnabled(false);
-    expect(container.read(aiEnabledProvider), isFalse);
-    await tester.pumpAndSettle();
-    await tester.tap(find.byTooltip(testL10n.homeTooltipNewEntry));
-    await tester.pumpAndSettle();
-    // push 不會更新 routeInformationProvider，需讀取目前的路由狀態。
-    expect(router.state.uri.path, AppRoutes.editorRoute);
-    expect(find.text(testL10n.chatDiaryTitle), findsNothing);
-    await tester.binding.handlePopRoute();
-    await tester.pumpAndSettle();
-    await container.read(aiEnabledProvider.notifier).setEnabled(true);
+    await container.read(aiEnabledStatusProvider.notifier).setEnabled(true);
     await tester.pumpAndSettle();
     await tester.tap(find.byTooltip(testL10n.homeTooltipNewEntry));
     await tester.pumpAndSettle();
@@ -537,7 +649,7 @@ void main() {
     );
   }
 
-  testWidgets('完成聊天可返回日記，重新進入重讀刪除與損壞圖片', (tester) async {
+  testWidgets('AI 關閉時完成聊天仍可查看舊圖片，刪除後才執行遠端清理', (tester) async {
     final chat = testChatDiarySession()
       ..finished = true
       ..generatedEntryId = 'entry';
@@ -593,7 +705,9 @@ void main() {
         overrides: [
           appSessionProvider.overrideWith(ChatDiaryNavigationSession.new),
           chatDiaryStoreProvider.overrideWithValue(store),
-          aiSettingsStoreProvider.overrideWithValue(OverviewAiSettingsStore()),
+          aiSettingsStoreProvider.overrideWithValue(
+            OverviewAiSettingsStore()..aiEnabled = false,
+          ),
         ],
         child: MaterialApp.router(
           routerConfig: router,
@@ -626,10 +740,24 @@ void main() {
     expect(find.byType(Image), findsOneWidget);
     expect(find.text('圖片已刪除'), findsNWidgets(2));
     expect(store.imageReads, 8);
-    await tester.tap(find.byType(BackButton));
+    expect(store.cleanupChatIds, isEmpty);
+    await tester.tap(find.byTooltip(testL10n.chatDiaryDeleteChat));
     await tester.pumpAndSettle();
+    await tester.tap(
+      find.widgetWithText(FilledButton, testL10n.commonActionDelete),
+    );
+    await tester.pumpAndSettle();
+    expect(store.cleanupChatIds, [chat.id]);
     expect(find.text('日記畫面'), findsOneWidget);
     expect(find.byType(ChatDiaryPage), findsNothing);
     await tester.pumpWidget(const SizedBox.shrink());
   });
 }
+
+GoRouter _newEntryRouter() => GoRouter(
+  routes: [
+    GoRoute(path: '/', builder: (_, _) => const HomePage()),
+    GoRoute(path: AppRoutes.editorRoute, builder: (_, _) => const Scaffold()),
+    GoRoute(path: '/other', builder: (_, _) => const Scaffold()),
+  ],
+);

@@ -32,6 +32,7 @@ import '../../helpers/ai/ai_test_helpers.dart';
 import '../../helpers/persona/persona_fixtures.dart';
 import '../../helpers/preferences/in_memory_user_preferences.dart';
 import '../../helpers/presentation/persona/persona_test_controller.dart';
+import '../../helpers/session/fixed_app_session.dart';
 import '../../helpers/shared/test_l10n.dart';
 import '../../helpers/shared/widget_test_app.dart';
 
@@ -441,11 +442,8 @@ void main() {
               InMemoryUserPreferences(),
             ),
             aiSettingsStoreProvider.overrideWithValue(settings),
-            effectiveAppSessionProvider.overrideWith(
-              (_) async => const AppSessionState(
-                status: AppLockStatus.unlocked,
-                session: session,
-              ),
+            appSessionProvider.overrideWith(
+              () => FixedAppSession.unlocked(session),
             ),
             personDetailProvider(person.id)
                 .overrideWith((_) => personResult.future),
@@ -915,7 +913,7 @@ void main() {
         center: false,
         wrapScaffold: false,
         overrides: [
-          aiEnabledProvider.overrideWith(_AiOff.new),
+          aiEnabledProvider.overrideWithValue(false),
           effectiveAppSessionProvider.overrideWith(
             (ref) async => const AppSessionState(
               status: AppLockStatus.unlocked,
@@ -953,9 +951,4 @@ void main() {
     }
     expect(tester.takeException(), isNull);
   });
-}
-
-class _AiOff extends AiEnabledController {
-  @override
-  bool build() => false;
 }

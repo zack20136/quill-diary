@@ -697,6 +697,7 @@ class ChatDiaryStore {
     UnlockedVaultSession session,
     Future<String> Function(AiConnectionConfig connectionConfig) keyFor, {
     String? chatId,
+    bool Function()? shouldContinue,
   }) async {
     final records = await _runStorageOperation(() async {
       final root = Directory(
@@ -728,6 +729,7 @@ class ChatDiaryStore {
     });
     var success = true;
     for (final file in records) {
+      if (shouldContinue?.call() == false) return false;
       AiClient? client;
       try {
         final cleanupRecord = await _runStorageOperation(() async {
@@ -757,6 +759,7 @@ class ChatDiaryStore {
           (cleanupRecord['config'] as Map).cast<String, dynamic>(),
         );
         final key = await keyFor(connectionConfig);
+        if (shouldContinue?.call() == false) return false;
         if (key.isEmpty && connectionConfig.provider.requiresApiKey) {
           success = false;
           continue;
@@ -764,6 +767,10 @@ class ChatDiaryStore {
         client = clientFactory(connectionConfig, key);
         final deleted = <String>{};
         for (final item in cleanupRecord['files'] as List) {
+          if (shouldContinue?.call() == false) {
+            success = false;
+            break;
+          }
           final remote = AiRemoteFile.fromJson(
             (item as Map).cast<String, dynamic>(),
           );
@@ -774,6 +781,7 @@ class ChatDiaryStore {
             success = false;
           }
         }
+        if (deleted.isEmpty) continue;
         await _runStorageOperation(() async {
           if (!hasFileReplacementCandidates(file)) {
             return;

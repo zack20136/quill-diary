@@ -130,6 +130,7 @@ class _PersonaTrialPageState extends ConsumerState<PersonaTrialPage>
     if (!mounted ||
         version != epoch ||
         session == null ||
+        !ref.read(aiEnabledProvider) ||
         !identical(
           ref.read(effectiveAppSessionProvider).value?.session,
           session,
@@ -140,6 +141,7 @@ class _PersonaTrialPageState extends ConsumerState<PersonaTrialPage>
 
   Future<void> _send() async {
     if (busy ||
+        !ref.read(aiEnabledProvider) ||
         input.text.trim().isEmpty ||
         ref.read(aiConnectionReadyProvider(_connection)).value != true) {
       return;
@@ -173,10 +175,6 @@ class _PersonaTrialPageState extends ConsumerState<PersonaTrialPage>
     AiClient? requestClient;
     try {
       ensure(version);
-      if (!ref.read(aiEnabledProvider)) {
-        messages.remove(reply);
-        return;
-      }
       final settings = await ref.read(aiSettingsStoreProvider).read(session!);
       ensure(version);
       final people = await ref
@@ -215,8 +213,8 @@ class _PersonaTrialPageState extends ConsumerState<PersonaTrialPage>
         readApiKey: () =>
             ref.read(aiSettingsStoreProvider).readApiKey(_connection),
       );
-      requestClient = ref.read(aiClientFactoryProvider)(_connection, key);
       ensure(version);
+      requestClient = ref.read(aiClientFactoryProvider)(_connection, key);
       client = requestClient;
       final history = [
         for (final message in messages)
@@ -232,6 +230,7 @@ class _PersonaTrialPageState extends ConsumerState<PersonaTrialPage>
         revealedSecrets: privacy.revealedSecrets,
       );
       privacy.registerRestoreTokensFromRequest(request.automaticTokenIds);
+      ensure(version);
       await for (final delta in requestClient.reply(request)) {
         ensure(version);
         output.write(delta);
@@ -393,6 +392,7 @@ class _PersonaTrialPageState extends ConsumerState<PersonaTrialPage>
           valueListenable: input,
           builder: (context, value, _) {
             final canSend =
+                ref.watch(aiEnabledProvider) &&
                 value.text.trim().isNotEmpty &&
                 ref.watch(aiConnectionReadyProvider(_connection)).value == true;
             return Container(

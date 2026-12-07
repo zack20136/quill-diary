@@ -4,7 +4,6 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 import 'package:quill_diary/application/restore/vault_restore_service.dart';
-import 'package:quill_diary/application/session/app_session_controller.dart';
 import 'package:quill_diary/application/session/session_providers.dart';
 import 'package:quill_diary/application/session/session_state.dart';
 import 'package:quill_diary/application/settings/personalization_providers.dart';
@@ -39,6 +38,7 @@ import 'package:quill_diary/l10n/l10n.dart';
 
 import '../../helpers/session/fake_app_lock_service.dart';
 import '../../helpers/session/fake_session_vault_repository.dart';
+import '../../helpers/session/fixed_app_session.dart';
 import '../../helpers/shared/test_l10n.dart';
 import '../../helpers/vault/test_vault_path_strategy.dart';
 
@@ -307,12 +307,6 @@ class _FixedPersonalizationPreferencesController
       locale: AppLanguage.zh,
     );
   }
-}
-
-class _LockedAppSessionController extends AppSessionController {
-  @override
-  AppSessionState build() =>
-      const AppSessionState(status: AppLockStatus.locked);
 }
 
 void main() {
@@ -848,7 +842,7 @@ void main() {
       test('缺少已解鎖 session 回傳 warning', () async {
         final ProviderContainer container = ProviderContainer(
           overrides: [
-            appSessionProvider.overrideWith(_LockedAppSessionController.new),
+            appSessionProvider.overrideWith(FixedAppSession.locked),
             effectiveAppSessionProvider.overrideWith(
               (Ref ref) async => ref.watch(appSessionProvider),
             ),

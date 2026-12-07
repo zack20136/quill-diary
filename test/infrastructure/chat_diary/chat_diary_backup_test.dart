@@ -601,6 +601,58 @@ void main() {
     expect(cleanupRoot.listSync(recursive: true).whereType<File>(), isEmpty);
   });
 
+  test('背景清理中途停用時保留尚未刪除的遠端圖片，之後可重試', () async {
+    final harness = await VaultTestHarness.create();
+    addTearDown(harness.dispose);
+    final setup = await harness.repository.setupRecoveryKey();
+    final chat = testChatDiarySession(vaultId: setup.session.vaultId);
+    final deleted = <String>[];
+    var enabled = true;
+    final store = ChatDiaryStore(
+      paths: harness.pathStrategy,
+      crypto: LocalCryptoService(),
+      repository: harness.repository,
+      editorDraftStore: EditorDraftStore(
+        pathStrategy: harness.pathStrategy,
+        cryptoService: LocalCryptoService(),
+      ),
+      clientFactory: (connection, _) =>
+          FakeAiClient(connection)
+            ..onDeleteFile = (file) async {
+              deleted.add(file.id);
+              enabled = false;
+            },
+    );
+    for (final id in ['first', 'second']) {
+      await store.trackRemoteFile(
+        chat,
+        AiRemoteFile(id: id, uri: ''),
+        setup.session,
+        connectionConfig: chat.connectionConfig,
+      );
+    }
+
+    expect(
+      await store.cleanupRemoteFiles(
+        setup.session,
+        (_) async => '',
+        shouldContinue: () => enabled,
+      ),
+      isFalse,
+    );
+    expect(deleted, ['first']);
+
+    expect(
+      await store.cleanupRemoteFiles(
+        setup.session,
+        (_) async => '',
+        chatId: chat.id,
+      ),
+      isTrue,
+    );
+    expect(deleted, ['first', 'second']);
+  });
+
   test('只有有內容的聊天列入草稿清單，載入指定聊天不改變其服務與內容', () async {
     final harness = await VaultTestHarness.create();
     addTearDown(harness.dispose);

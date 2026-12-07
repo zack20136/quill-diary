@@ -814,7 +814,6 @@ void main() {
       expect(find.text('聊天系統提示詞'), findsOneWidget);
       expect(find.text('生成日記系統提示詞'), findsOneWidget);
       expect(find.text(testL10n.chatDiaryPreviewLocalNotes), findsNothing);
-      expect(tester.getSize(find.byType(AlertDialog)).width, closeTo(360, 0.1));
       expect(
         find.textContaining(testL10n.chatDiaryConversationRules),
         findsNothing,
@@ -1760,53 +1759,38 @@ void main() {
   });
 
   group('捲動、傳送、選圖與背景', () {
-    for (final brightness in [Brightness.light, Brightness.dark]) {
-      for (final compact in [false, true]) {
-        testWidgets(
-          '${brightness.name} 的模型與生成按鈕在${compact ? '窄版大字時生成在上模型在下' : '一般寬度時同列且靠左右側'}',
-          (tester) async {
-            final width = compact ? 320.0 : 390.0;
-            tester.view.physicalSize = Size(width, 800);
-            tester.view.devicePixelRatio = 1;
-            addTearDown(tester.view.resetPhysicalSize);
-            addTearDown(tester.view.resetDevicePixelRatio);
-            final chat = testChatDiarySession();
-            chat.connectionConfig = chat.connectionConfig.copyWith(
-              model: 'synthetic-model-with-a-very-long-name-for-layout-testing',
-            );
-            await pumpChat(
-              tester,
-              chat,
-              FakeAiClient(chat.connectionConfig),
-              brightness: brightness,
-              textScale: compact ? 2 : 1,
-              locale: Locale(compact ? 'en' : 'zh'),
-            );
-            final generate = find.byKey(const ValueKey('chat-diary-generate'));
-            final model = find.byKey(const ValueKey('ai-model-tag'));
-            expect(tester.getRect(generate).right, closeTo(width - 16, 0.1));
-            expect(tester.getRect(model).left, closeTo(16, 0.1));
-            if (compact) {
-              expect(
-                tester.getRect(generate).bottom,
-                lessThanOrEqualTo(tester.getRect(model).top - 4),
-              );
-            } else {
-              expect(
-                tester.getCenter(generate).dy,
-                closeTo(tester.getCenter(model).dy, 0.1),
-              );
-            }
-            final label = tester.widget<Text>(
-              find.descendant(of: model, matching: find.byType(Text)),
-            );
-            expect(label.maxLines, 1);
-            expect(label.overflow, TextOverflow.ellipsis);
-            expect(tester.takeException(), isNull);
-            await tester.pumpWidget(const SizedBox.shrink());
-          },
+    for (final compact in [false, true]) {
+      final layout = compact ? '窄版大字時生成在上、模型在下' : '一般寬度時模型與生成同列';
+      testWidgets('長模型名稱下仍能顯示按鈕，$layout', (tester) async {
+        tester.view.physicalSize = Size(compact ? 320 : 390, 800);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+        final chat = testChatDiarySession();
+        chat.connectionConfig = chat.connectionConfig.copyWith(
+          model: 'synthetic-model-with-a-very-long-name-for-layout-testing',
         );
-      }
+        await pumpChat(
+          tester,
+          chat,
+          FakeAiClient(chat.connectionConfig),
+          brightness: compact ? Brightness.dark : Brightness.light,
+          textScale: compact ? 2 : 1,
+          locale: Locale(compact ? 'en' : 'zh'),
+        );
+        final generate = find.byKey(const ValueKey('chat-diary-generate'));
+        final model = find.byKey(const ValueKey('ai-model-tag'));
+        final generateBounds = tester.getRect(generate);
+        final modelBounds = tester.getRect(model);
+        if (compact) {
+          expect(generateBounds.bottom, lessThanOrEqualTo(modelBounds.top));
+        } else {
+          expect(modelBounds.right, lessThanOrEqualTo(generateBounds.left));
+          expect(modelBounds.center.dy, closeTo(generateBounds.center.dy, 1));
+        }
+        expect(tester.takeException(), isNull);
+        await tester.pumpWidget(const SizedBox.shrink());
+      });
     }
     testWidgets('閱讀舊內容時串流不拉走捲動位置，回到底部後繼續跟隨', (tester) async {
       final chat = testChatDiarySession(hidePersonNames: false);

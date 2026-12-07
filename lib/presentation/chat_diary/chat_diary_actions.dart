@@ -21,10 +21,19 @@ Future<void> startChatDiary(BuildContext context, WidgetRef ref) async {
   if (!ref.read(aiEnabledProvider)) return;
   final vault = ref.read(effectiveAppSessionProvider).value?.session;
   if (vault == null) return;
-  bool available() =>
-      context.mounted &&
-      ref.read(aiEnabledProvider) &&
-      ref.read(effectiveAppSessionProvider).value?.session == vault;
+  bool available() {
+    if (!context.mounted || ModalRoute.of(context)?.isCurrent != true) {
+      return false;
+    }
+    final state = ref.read(effectiveAppSessionProvider);
+    final lifecycle = WidgetsBinding.instance.lifecycleState;
+    return !state.isLoading &&
+        state.value?.isUnlocked == true &&
+        identical(state.value?.session, vault) &&
+        (lifecycle == null || lifecycle == AppLifecycleState.resumed) &&
+        ref.read(aiEnabledProvider);
+  }
+
   try {
     final ready = await hasReadyChatDiaryConnection(ref, vault);
     if (!context.mounted || !available()) return;

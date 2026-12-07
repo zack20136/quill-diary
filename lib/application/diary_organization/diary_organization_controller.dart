@@ -388,7 +388,11 @@ class DiaryOrganizationController extends ChangeNotifier {
   }
 
   Future<void> startChat() async {
-    if (!canStart || draft!.stage != OrganizationStage.privacy) return;
+    if (!ref.read(aiEnabledProvider) ||
+        !canStart ||
+        draft!.stage != OrganizationStage.privacy) {
+      return;
+    }
     final version = _version;
     final keepAlive = ref.keepAlive();
     busy = true;
@@ -639,6 +643,7 @@ class DiaryOrganizationController extends ChangeNotifier {
       notifyListeners();
       await persist(rethrowError: true);
       _ensure(version);
+      if (!ref.read(aiEnabledProvider)) return;
       _client = ref.read(aiClientFactoryProvider)(connection, key);
       if (generate) _setGenerationPhase(OrganizationGenerationPhase.receiving);
       final output = StringBuffer();

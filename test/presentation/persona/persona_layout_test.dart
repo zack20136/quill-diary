@@ -39,6 +39,7 @@ import '../../helpers/ai/people_chat_repository.dart';
 import '../../helpers/persona/persona_fixtures.dart';
 import '../../helpers/presentation/ai/ai_message_scroll_test_helper.dart';
 import '../../helpers/presentation/persona/persona_test_controller.dart';
+import '../../helpers/session/fixed_app_session.dart';
 import '../../helpers/shared/test_l10n.dart';
 import '../../helpers/shared/widget_test_app.dart';
 
@@ -382,7 +383,7 @@ void main() {
     });
   }
 
-  testWidgets('試聊未填 API Key 仍可輸入，補齊設定後才啟用送出', (tester) async {
+  testWidgets('試聊在缺少金鑰或 AI 關閉時保留輸入，補齊設定後才啟用送出', (tester) async {
     final connection = const AiConnectionConfig(
       provider: AiProvider.openai,
       model: 'test-model',
@@ -395,11 +396,8 @@ void main() {
         wrapScaffold: false,
         overrides: [
           userPreferencesProvider.overrideWithValue(_Preferences()),
-          effectiveAppSessionProvider.overrideWith(
-            (_) async => AppSessionState(
-              status: AppLockStatus.unlocked,
-              session: session,
-            ),
+          appSessionProvider.overrideWith(
+            () => FixedAppSession.unlocked(session),
           ),
           aiSettingsStoreProvider.overrideWithValue(settings),
           aiClientFactoryProvider.overrideWithValue((config, _) {
@@ -421,15 +419,26 @@ void main() {
     final send = find.widgetWithIcon(IconButton, Icons.arrow_upward_rounded);
     expect(tester.widget<IconButton>(send).onPressed, isNull);
     settings.keys['openai'] = 'synthetic-key';
-    ProviderScope.containerOf(tester.element(find.byType(PersonaTrialPage)))
-        .invalidate(aiConnectionReadyProvider(connection));
+    final container = ProviderScope.containerOf(
+      tester.element(find.byType(PersonaTrialPage)),
+    );
+    container.invalidate(aiConnectionReadyProvider(connection));
     await tester.pumpAndSettle();
-    expect(tester.widget<IconButton>(send).onPressed, isNotNull);
+    final sendBeforeDisable = tester.widget<IconButton>(send).onPressed;
+    expect(sendBeforeDisable, isNotNull);
+
+    await container.read(aiEnabledStatusProvider.notifier).setEnabled(false);
+    sendBeforeDisable!();
+    await tester.pumpAndSettle();
+    expect(tester.widget<IconButton>(send).onPressed, isNull);
     expect(
       tester.widget<TextField>(find.byType(TextField)).controller!.text,
       '先準備試聊文字',
     );
     expect(calls, 0);
+    await container.read(aiEnabledStatusProvider.notifier).setEnabled(true);
+    await tester.pumpAndSettle();
+    expect(tester.widget<IconButton>(send).onPressed, isNotNull);
     expect(tester.takeException(), isNull);
   });
 
@@ -465,11 +474,8 @@ void main() {
         center: false,
         wrapScaffold: false,
         overrides: [
-          effectiveAppSessionProvider.overrideWith(
-            (ref) async => AppSessionState(
-              status: AppLockStatus.unlocked,
-              session: session,
-            ),
+          appSessionProvider.overrideWith(
+            () => FixedAppSession.unlocked(session),
           ),
           userPreferencesProvider.overrideWithValue(_Preferences()),
           aiSettingsStoreProvider.overrideWithValue(settings),
@@ -518,10 +524,7 @@ void main() {
     center: false,
     wrapScaffold: false,
     overrides: [
-      effectiveAppSessionProvider.overrideWith(
-        (ref) async =>
-            AppSessionState(status: AppLockStatus.unlocked, session: session),
-      ),
+      appSessionProvider.overrideWith(() => FixedAppSession.unlocked(session)),
       userPreferencesProvider.overrideWithValue(_Preferences()),
       aiSettingsStoreProvider.overrideWithValue(OverviewAiSettingsStore()),
       vaultRepositoryProvider.overrideWithValue(PeopleChatRepository([person])),

@@ -34,9 +34,12 @@ class PersonaSummarySection extends ConsumerWidget {
           headerGap: 12,
           title: l.personaTitle,
           trailing: TextButton.icon(
-            onPressed: !ref.watch(aiEnabledProvider)
-                ? null
-                : () => context.push(AppRoutes.personaLocation(personId)),
+            onPressed:
+                ref.watch(aiEnabledProvider) ||
+                    record?.available == true ||
+                    record?.draft != null
+                ? () => context.push(AppRoutes.personaLocation(personId))
+                : null,
             style: TextButton.styleFrom(
               visualDensity: VisualDensity.compact,
               tapTargetSize: MaterialTapTargetSize.shrinkWrap,

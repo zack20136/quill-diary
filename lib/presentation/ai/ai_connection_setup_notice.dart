@@ -21,22 +21,23 @@ class AiConnectionSetupNotice extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final ready = ref.watch(aiConnectionReadyProvider(connection));
-    if (ready.value != false && !ready.hasError) {
-      return const SizedBox.shrink();
-    }
+    final enabledStatus = ref.watch(aiEnabledStatusProvider);
+    if (enabledStatus.isLoading) return const SizedBox.shrink();
     final aiEnabled = ref.watch(aiEnabledProvider);
+    final ready = ref.watch(aiConnectionReadyProvider(connection));
     final AppFeedbackTone tone;
     final String message;
-    if (!aiEnabled) {
-      tone = AppFeedbackTone.warning;
-      message = context.l10n.aiFeaturesDisabledHint;
-    } else if (ready.hasError) {
+    if (enabledStatus.hasError || (aiEnabled && ready.hasError)) {
       tone = AppFeedbackTone.error;
       message = context.l10n.aiErrorSettings;
-    } else {
+    } else if (!aiEnabled) {
+      tone = AppFeedbackTone.warning;
+      message = context.l10n.aiFeaturesDisabledHint;
+    } else if (!ready.isLoading && ready.asData?.value == false) {
       tone = AppFeedbackTone.info;
       message = context.l10n.aiConnectionSetupHint;
+    } else {
+      return const SizedBox.shrink();
     }
     final ThemeData theme = Theme.of(context);
     final AppFeedbackColors colors = resolveAppFeedbackColors(context, tone);

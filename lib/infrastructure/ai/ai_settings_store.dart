@@ -109,7 +109,9 @@ class AiSettingsStore {
   Future<void> save(
     UnlockedVaultSession session,
     AiStoredSettings settings, {
+    Map<AiConnectionConfig, String> apiKeys = const {},
     bool preserveSelectedPersona = false,
+    bool preserveAiEnabled = false,
   }) {
     final current = settings.copyWith(
       connection: adoptConnectionCatalog(settings.connection).settings,
@@ -117,21 +119,27 @@ class AiSettingsStore {
     final snapshot = AiStoredSettings.fromJson(
       jsonDecode(jsonEncode(current.toJson())) as Map<String, dynamic>,
     );
+    final keyUpdates = Map.of(apiKeys);
     return _vault.runVaultMutation(() async {
       await _vault.validateRecoverySession(session);
       final file = await _settingsFile();
       // 一般儲存拒絕覆寫不可讀設定；重建必須經過明確確認與指紋比對。
       await _recover(file, session);
-      final selectedPersona = preserveSelectedPersona && file.existsSync()
-          ? (await _decode(file, session)).chatDiaryPrompts.selectedPersona
-          : snapshot.chatDiaryPrompts.selectedPersona;
+      final saved =
+          (preserveSelectedPersona || preserveAiEnabled) && file.existsSync()
+          ? await _decode(file, session)
+          : const AiStoredSettings();
       await _writeFile(
         session,
         snapshot.copyWith(
+          aiEnabled: preserveAiEnabled ? saved.aiEnabled : snapshot.aiEnabled,
           chatDiaryPrompts: snapshot.chatDiaryPrompts.withSelectedPersona(
-            selectedPersona,
+            preserveSelectedPersona && file.existsSync()
+                ? saved.chatDiaryPrompts.selectedPersona
+                : snapshot.chatDiaryPrompts.selectedPersona,
           ),
         ),
+        apiKeys: keyUpdates,
       );
     });
   }
@@ -192,8 +200,10 @@ class AiSettingsStore {
     await _writeFile(session, const AiStoredSettings());
   });
 
-  Future<String> readApiKey(AiConnectionConfig connectionConfig) async {
-    return await _keys.read(key: _apiKeyStorageKey(connectionConfig)) ?? '';
+  Future<String> readApiKey(AiConnectionConfig connectionConfig) {
+    Future<String> read() async =>
+        await _keys.read(key: _apiKeyStorageKey(connectionConfig)) ?? '';
+    return _repository?.runVaultMutation(read) ?? read();
   }
 
   Future<void> saveApiKey(
@@ -207,13 +217,16 @@ class AiSettingsStore {
       }
       return;
     }
-    final String storageKey = _apiKeyStorageKey(connectionConfig);
-    if (apiKey.trim().isEmpty) {
-      await _keys.delete(key: storageKey);
-    } else {
-      await _keys.write(key: storageKey, value: apiKey.trim());
-    }
+    final value = apiKey.trim();
+    await _writeApiKey(
+      _apiKeyStorageKey(connectionConfig),
+      value.isEmpty ? null : value,
+    );
   }
+
+  Future<void> _writeApiKey(String key, String? value) => value == null
+      ? _keys.delete(key: key)
+      : _keys.write(key: key, value: value);
 
   VaultRepository get _vault =>
       _repository ?? (throw StateError('AI 設定儲存尚未接上日記庫。'));
@@ -266,8 +279,9 @@ class AiSettingsStore {
 
   Future<void> _writeFile(
     UnlockedVaultSession session,
-    AiStoredSettings settings,
-  ) async {
+    AiStoredSettings settings, {
+    Map<AiConnectionConfig, String> apiKeys = const {},
+  }) async {
     await _vault.validateRecoverySession(session);
     final RecoveryMetadata metadata =
         await _vault.readRecoveryMetadata() ??
@@ -276,19 +290,37 @@ class AiSettingsStore {
       throw StateError('目前 session 與 vault 資料不一致。');
     }
     final DateTime now = DateTime.now();
-    await writeEncryptedVaultJson(
-      file: await _settingsFile(),
-      crypto: _crypto,
-      session: session,
-      metadata: metadata,
-      documentId: documentId,
-      plaintextBytes: utf8.encode(jsonEncode(settings.toJson())),
-      createdAt: now,
-      updatedAt: now,
-      validateTemporary: (file) async {
-        await _decode(file, session);
-      },
-    );
+    final previousKeys = <String, String?>{};
+    try {
+      await writeEncryptedVaultJson(
+        file: await _settingsFile(),
+        crypto: _crypto,
+        session: session,
+        metadata: metadata,
+        documentId: documentId,
+        plaintextBytes: utf8.encode(jsonEncode(settings.toJson())),
+        createdAt: now,
+        updatedAt: now,
+        validateTemporary: (file) async {
+          await _decode(file, session);
+          // 確認新檔可讀後才更新安全儲存，檔案提交失敗則回復既有金鑰。
+          for (final entry in apiKeys.entries) {
+            final key = _apiKeyStorageKey(entry.key);
+            final previous = await _keys.read(key: key);
+            if ((previous ?? '') == entry.value.trim()) continue;
+            previousKeys.putIfAbsent(key, () => previous);
+            await saveApiKey(entry.key, entry.value);
+          }
+        },
+      );
+    } on Object {
+      await Future.wait(
+        previousKeys.entries.map(
+          (entry) => _writeApiKey(entry.key, entry.value),
+        ),
+      );
+      rethrow;
+    }
   }
 
   String _apiKeyStorageKey(AiConnectionConfig connectionConfig) =>

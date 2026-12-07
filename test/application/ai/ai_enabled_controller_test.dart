@@ -7,6 +7,7 @@ import 'package:quill_diary/application/ai/ai_connection_providers.dart';
 import 'package:quill_diary/application/session/session_providers.dart';
 import 'package:quill_diary/application/settings/personalization_providers.dart';
 import 'package:quill_diary/application/vault/vault_providers.dart';
+import 'package:quill_diary/domain/ai/ai_failure.dart';
 import 'package:quill_diary/infrastructure/ai/ai_settings_store.dart';
 import 'package:quill_diary/infrastructure/crypto/crypto_service.dart';
 import 'package:quill_diary/infrastructure/preferences/user_preferences.dart';
@@ -50,70 +51,86 @@ void main() {
 
   Future<void> unlock() async {
     container.read(appSessionProvider.notifier).activateSession(setup.session);
-    await container.read(effectiveAppSessionProvider.future);
-    // 讀取為記憶體假資料，等待一輪事件即可完成載入。
-    await Future<void>.delayed(Duration.zero);
+    await container.read(aiEnabledStatusProvider.future);
   }
 
-  test('預設開啟，解鎖後讀入加密 AI 設定中的開關', () async {
-    expect(container.read(aiEnabledProvider), isTrue);
-    settings.aiEnabled = false;
-
-    await unlock();
-
+  test('解鎖後先維持停用，等加密設定讀完才套用開關', () async {
+    final release = Completer<void>();
+    settings.readGate = release.future;
     expect(container.read(aiEnabledProvider), isFalse);
+    expect(settings.reads, 0);
+    final unlocking = unlock();
+    expect(container.read(aiEnabledStatusProvider).isLoading, isTrue);
+    expect(container.read(aiEnabledProvider), isFalse);
+    release.complete();
+    await unlocking;
+    expect(container.read(aiEnabledProvider), isTrue);
   });
 
-  test('切換開關寫入 AI 設定，並在鎖定後保留最後已知值', () async {
-    await unlock();
-
-    await container.read(aiEnabledProvider.notifier).setEnabled(false);
-    expect(settings.aiEnabled, isFalse);
+  test('讀取失敗時停用 AI，重建當前設定後重新載入', () async {
+    settings.aiEnabled = false;
+    settings.failReads = true;
+    await expectLater(unlock(), throwsA(isA<AiFailure>()));
     expect(container.read(aiEnabledProvider), isFalse);
 
-    await container.read(appSessionProvider.notifier).lock();
+    await settings.replaceUnreadableWithDefaults(
+      setup.session,
+      expected: await settings.inspect(setup.session),
+    );
+    container.invalidate(aiEnabledStatusProvider);
+    await container.read(aiEnabledStatusProvider.future);
+    expect(container.read(aiEnabledProvider), isTrue);
+  });
+
+  test('關閉寫入加密設定，重新啟動後仍維持關閉', () async {
+    container.dispose();
+    final store = AiSettingsStore(
+      pathStrategy: harness.pathStrategy,
+      cryptoService: LocalCryptoService(),
+      repository: harness.repository,
+    );
+    container = createContainer(store);
+    await unlock();
+
+    await container.read(aiEnabledStatusProvider.notifier).setEnabled(false);
+    container.dispose();
+    container = createContainer(store);
+
+    await unlock();
     expect(container.read(aiEnabledProvider), isFalse);
   });
 
   test('未解鎖時不能切換開關', () async {
     await expectLater(
-      container.read(aiEnabledProvider.notifier).setEnabled(false),
+      container.read(aiEnabledStatusProvider.notifier).setEnabled(false),
       throwsStateError,
     );
-    expect(container.read(aiEnabledProvider), isTrue);
+    expect(container.read(aiEnabledProvider), isFalse);
     expect(settings.aiEnabled, isTrue);
   });
 
-  test('背景讀取舊設定不能覆蓋使用者剛關閉的 AI 開關', () async {
-    container.dispose();
-    final realStore = AiSettingsStore(
-      pathStrategy: harness.pathStrategy,
-      cryptoService: LocalCryptoService(),
-      repository: harness.repository,
-    );
-    container = createContainer(realStore);
+  test('關閉立即生效，重新開啟要等寫入成功', () async {
     await unlock();
-    final entered = Completer<void>();
-    final release = Completer<void>();
-    final blocking = harness.repository.runVaultMutation(() async {
-      entered.complete();
-      await release.future;
-    });
-    await entered.future;
+    final notifier = container.read(aiEnabledStatusProvider.notifier);
+    final closing = Completer<void>();
+    settings.enabledWriteGate = closing.future;
     expect(container.read(aiEnabledProvider), isTrue);
-    final saving = container.read(aiEnabledProvider.notifier).setEnabled(false);
+    final disabling = notifier.setEnabled(false);
     expect(container.read(aiEnabledProvider), isFalse);
-    release.complete();
-    await blocking;
-    await saving;
-    expect((await realStore.read(setup.session)).aiEnabled, isFalse);
+    closing.complete();
+    await disabling;
+    final opening = Completer<void>();
+    settings.enabledWriteGate = opening.future;
+    final enabling = notifier.setEnabled(true);
     expect(container.read(aiEnabledProvider), isFalse);
+    opening.complete();
+    await enabling;
+    expect(container.read(aiEnabledProvider), isTrue);
   });
 
   test('連續切換都寫入失敗時回到已保存的值，不採用前一次樂觀狀態', () async {
     await unlock();
-    final notifier = container.read(aiEnabledProvider.notifier);
-    await Future<void>.delayed(Duration.zero);
+    final notifier = container.read(aiEnabledStatusProvider.notifier);
     final release = Completer<void>();
     settings.enabledWriteGate = release.future;
     settings.failEnabledWrites = true;
@@ -125,41 +142,28 @@ void main() {
     expect(container.read(aiEnabledProvider), isTrue);
   });
 
-  test('載入期間切換失敗時使用已讀回的保存值還原，不改用啟動預設值', () async {
-    expect(container.read(aiEnabledProvider), isTrue);
+  test('載入期間不能啟用或覆寫已保存的關閉狀態', () async {
     settings.aiEnabled = false;
-    final readStarted = Completer<void>();
     final reading = Completer<void>();
-    final writing = Completer<void>();
-    settings.readStarted = readStarted;
     settings.readGate = reading.future;
-    settings.enabledWriteGate = writing.future;
-    settings.failEnabledWrites = true;
-    await unlock();
-    await readStarted.future;
-    settings.readStarted = null;
-    expect(container.read(aiEnabledProvider), isTrue);
-    final saving = expectLater(
-      container.read(aiEnabledProvider.notifier).setEnabled(false),
-      throwsStateError,
+    final unlocking = unlock();
+    await expectLater(
+      container.read(aiEnabledStatusProvider.notifier).setEnabled(true),
+      throwsA(isA<AiFailure>()),
     );
     reading.complete();
-    await Future<void>.delayed(Duration.zero);
-    expect(container.read(aiEnabledProvider), isFalse);
-    writing.complete();
-    await saving;
-    expect(container.read(aiEnabledProvider), settings.aiEnabled);
+    await unlocking;
+    expect(settings.aiEnabled, isFalse);
     expect(container.read(aiEnabledProvider), isFalse);
   });
 
-  test('鎖定期間寫入失敗時保留樂觀值，重新解鎖後讀回已保存值', () async {
-    expect(container.read(aiEnabledProvider), isTrue);
+  test('鎖定期間停用 AI，重新解鎖後讀回保存值', () async {
     await unlock();
     final release = Completer<void>();
     settings.enabledWriteGate = release.future;
     settings.failEnabledWrites = true;
     final saving = expectLater(
-      container.read(aiEnabledProvider.notifier).setEnabled(false),
+      container.read(aiEnabledStatusProvider.notifier).setEnabled(false),
       throwsStateError,
     );
     expect(container.read(aiEnabledProvider), isFalse);
@@ -177,8 +181,7 @@ void main() {
 
   test('前一次切換保存成功但最後一次失敗，還原最後已提交的值', () async {
     await unlock();
-    final notifier = container.read(aiEnabledProvider.notifier);
-    await Future<void>.delayed(Duration.zero);
+    final notifier = container.read(aiEnabledStatusProvider.notifier);
     final release = Completer<void>();
     settings.enabledWriteGate = release.future;
     final first = notifier.setEnabled(false);
@@ -192,8 +195,7 @@ void main() {
 
   test('舊工作階段的寫入失敗不能改變重新解鎖後的開關', () async {
     await unlock();
-    final notifier = container.read(aiEnabledProvider.notifier);
-    await Future<void>.delayed(Duration.zero);
+    final notifier = container.read(aiEnabledStatusProvider.notifier);
     final release = Completer<void>();
     settings.enabledWriteGate = release.future;
     settings.failEnabledWrites = true;
@@ -203,11 +205,49 @@ void main() {
     container
         .read(appSessionProvider.notifier)
         .activateSession(setup.session.copyWith());
-    await container.read(effectiveAppSessionProvider.future);
-    await Future<void>.delayed(Duration.zero);
+    await container.read(aiEnabledStatusProvider.future);
     expect(container.read(aiEnabledProvider), isFalse);
     release.complete();
     await saving;
     expect(container.read(aiEnabledProvider), isFalse);
+  });
+
+  test('還原後只採用新工作階段的開關，晚到的舊讀取不會重新啟用', () async {
+    final release = Completer<void>();
+    settings.readGate = release.future;
+    final oldRead = unlock();
+    expect(container.read(aiEnabledProvider), isFalse);
+
+    final sessionController = container.read(appSessionProvider.notifier);
+    sessionController.beginPostRestoreStartup();
+    settings.readGate = null;
+    settings.aiEnabled = false;
+    sessionController.activateSession(setup.session.copyWith());
+    await container.read(aiEnabledStatusProvider.future);
+    expect(container.read(aiEnabledProvider), isFalse);
+
+    settings.aiEnabled = true;
+    release.complete();
+    await oldRead;
+    await Future<void>.delayed(Duration.zero);
+    expect(container.read(aiEnabledProvider), isFalse);
+  });
+
+  test('切換日記庫讀取新設定期間，先前開啟的狀態立即失效', () async {
+    await unlock();
+    expect(container.read(aiEnabledProvider), isTrue);
+
+    final reading = Completer<void>();
+    settings
+      ..aiEnabled = false
+      ..readGate = reading.future;
+    container
+        .read(appSessionProvider.notifier)
+        .activateSession(setup.session.copyWith(vaultId: 'other'));
+    expect(container.read(aiEnabledStatusProvider).isLoading, isTrue);
+    expect(container.read(aiEnabledProvider), isFalse);
+
+    reading.complete();
+    expect(await container.read(aiEnabledStatusProvider.future), isFalse);
   });
 }

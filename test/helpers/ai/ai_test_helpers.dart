@@ -49,6 +49,7 @@ class OverviewAiSettingsStore extends AiSettingsStore {
       const DiaryOrganizationPromptSettings();
   final keys = <String, String>{};
   bool failReads = false;
+  bool failSettingsWrites = false;
   bool failEnabledWrites = false;
   Future<void>? enabledWriteGate;
   Future<void>? readGate;
@@ -76,10 +77,16 @@ class OverviewAiSettingsStore extends AiSettingsStore {
   Future<void> save(
     UnlockedVaultSession session,
     AiStoredSettings stored, {
+    Map<AiConnectionConfig, String> apiKeys = const {},
     bool preserveSelectedPersona = false,
+    bool preserveAiEnabled = false,
   }) async {
+    if (failSettingsWrites) throw const AiFailure(AiErrorCode.storage);
+    for (final entry in apiKeys.entries) {
+      await saveApiKey(entry.key, entry.value);
+    }
     settings = stored.connection;
-    aiEnabled = stored.aiEnabled;
+    if (!preserveAiEnabled) aiEnabled = stored.aiEnabled;
     hidePersonNames = stored.hidePersonNames;
     chatDiaryPrompts = preserveSelectedPersona
         ? stored.chatDiaryPrompts.withSelectedPersona(
@@ -310,6 +317,7 @@ class OverviewChatDiaryStore implements ChatDiaryStore {
   String? failingDeleteId;
   bool failSaves = false;
   int imageReads = 0;
+  final cleanupChatIds = <String?>[];
   @override
   Future<Uint8List?> readImage(
     ChatDiarySession chatSession,
@@ -374,7 +382,12 @@ class OverviewChatDiaryStore implements ChatDiaryStore {
     UnlockedVaultSession session,
     Future<String> Function(AiConnectionConfig) keyFor, {
     String? chatId,
-  }) async => true;
+    bool Function()? shouldContinue,
+  }) async {
+    cleanupChatIds.add(chatId);
+    return true;
+  }
+
   @override
   Future<void> delete(
     String id, {

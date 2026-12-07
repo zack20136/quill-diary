@@ -104,6 +104,63 @@ void main() {
     );
   });
 
+  test('加密設定提交失敗會回復新增、更新及刪除的金鑰，等待中的讀取取得原值', () async {
+    final harness = await VaultTestHarness.create();
+    addTearDown(harness.dispose);
+    final setup = await harness.repository.setupRecoveryKey();
+    final storage = FlutterSecureStorage();
+    final store = AiSettingsStore(
+      pathStrategy: harness.pathStrategy,
+      cryptoService: LocalCryptoService(),
+      repository: harness.repository,
+      keyStorage: storage,
+    );
+    await store.save(setup.session, const AiStoredSettings());
+    await store.saveApiKey(first, 'existing-synthetic-key');
+    await store.saveApiKey(other, 'removed-synthetic-key');
+
+    final added = first.copyWith(baseUrl: 'https://added.example/v1');
+    final file = File(await harness.pathStrategy.aiSettingsPath());
+    final original = await file.readAsBytes();
+    final blocked = Directory('${file.path}.previous');
+    Future<String>? concurrentRead;
+    void blockCommit(String? value) {
+      if (value != 'updated-synthetic-key') return;
+      blocked.createSync();
+      concurrentRead = store.readApiKey(first);
+    }
+
+    final storageKey = _customKey(first);
+    storage.registerListener(key: storageKey, listener: blockCommit);
+    addTearDown(
+      () => storage.unregisterListener(key: storageKey, listener: blockCommit),
+    );
+
+    final keyUpdates = {
+      other: '',
+      added: 'added-synthetic-key',
+      first: 'updated-synthetic-key',
+    };
+    const next = AiStoredSettings(hidePersonNames: false);
+    await expectLater(
+      store.save(setup.session, next, apiKeys: keyUpdates),
+      throwsA(isA<FileSystemException>()),
+    );
+    expect(await concurrentRead!, 'existing-synthetic-key');
+    expect(await file.readAsBytes(), original);
+    expect(await store.readApiKey(first), 'existing-synthetic-key');
+    expect(await store.readApiKey(other), 'removed-synthetic-key');
+    expect(await store.readApiKey(added), isEmpty);
+
+    storage.unregisterListener(key: storageKey, listener: blockCommit);
+    await blocked.delete();
+    await store.save(setup.session, next, apiKeys: keyUpdates);
+    expect(await store.readApiKey(first), 'updated-synthetic-key');
+    expect(await store.readApiKey(other), isEmpty);
+    expect(await store.readApiKey(added), 'added-synthetic-key');
+    expect((await store.read(setup.session)).hidePersonNames, isFalse);
+  });
+
   test('舊版與未知未來版本不自動改寫，明確重建設定後保留日記、金鑰與清理佇列', () async {
     final harness = await VaultTestHarness.create();
     addTearDown(harness.dispose);
@@ -275,6 +332,7 @@ void main() {
     );
     expect(remembered.toJson()['version'], DataVersions.aiSettings);
 
+    await store.updateAiEnabled(setup.session, false);
     await store.save(
       setup.session,
       remembered.copyWith(
@@ -283,8 +341,10 @@ void main() {
         ),
       ),
       preserveSelectedPersona: true,
+      preserveAiEnabled: true,
     );
     final edited = await store.read(setup.session);
+    expect(edited.aiEnabled, isFalse);
     expect(edited.chatDiaryPrompts.guidanceOverride, '已更新引導');
     expect(
       edited.chatDiaryPrompts.selectedPersona?.personaId,
@@ -449,6 +509,7 @@ void main() {
           activeConnectionId: 'custom',
           connections: {'custom': connection, second.connectionId: second},
         ),
+        aiEnabled: false,
         hidePersonNames: false,
         chatDiaryPrompts: const ChatDiaryPromptSettings(
           personalityOverride: '備份提示詞',
@@ -474,7 +535,7 @@ void main() {
       utf8.decode(await backup.readAsBytes(), allowMalformed: true),
       isNot(contains('backup-synthetic-key')),
     );
-    await File(await harness.pathStrategy.aiSettingsPath()).delete();
+    await store.updateAiEnabled(setup.session, true);
     await archive.backup.restoreBackupZip(backup);
     final restored = await AiSettingsStore(
       pathStrategy: harness.pathStrategy,
@@ -482,6 +543,7 @@ void main() {
       repository: harness.repository,
       keyStorage: storage,
     ).read(setup.session);
+    expect(restored.aiEnabled, isFalse);
     expect(
       restored.connection.activeConfig.baseUrl,
       'https://backup.example/v1',

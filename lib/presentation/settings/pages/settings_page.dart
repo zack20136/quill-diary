@@ -74,6 +74,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
   final FocusNode _localBackupFocusNode = FocusNode();
   final ScrollController _pageScrollController = ScrollController();
   bool _busy = false;
+  bool _savingAiEnabled = false;
   bool _showBusyOverlay = true;
   String? _busyMessage;
   double? _busyProgress;
@@ -213,7 +214,9 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
         );
     final VaultTransferCapabilities transferAccess =
         pageAccess.vaultTransferCapabilities;
-    final bool canEditAiSettings = !_busy && pageAccess.hasUnlockedSession;
+    final bool canEditAiSettings =
+        !_busy && !sessionAsync.isLoading && pageAccess.hasUnlockedSession;
+    final aiEnabledStatus = ref.watch(aiEnabledStatusProvider);
     _scheduleEntryAction(
       layoutReady:
           !sessionAsync.isLoading &&
@@ -304,11 +307,25 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                               contentPadding: EdgeInsets.zero,
                               title: Text(l10n.aiFeaturesEnabled),
                               subtitle: Text(
-                                l10n.aiFeaturesEnabledHint,
+                                aiEnabledStatus.hasError
+                                    ? l10n.aiErrorSettings
+                                    : l10n.aiFeaturesEnabledHint,
                                 style: Theme.of(context).textTheme.bodySmall,
                               ),
+                              secondary: _savingAiEnabled
+                                  ? const SizedBox.square(
+                                      dimension: 20,
+                                      child: CircularProgressIndicator(
+                                        strokeWidth: 2,
+                                      ),
+                                    )
+                                  : null,
                               value: ref.watch(aiEnabledProvider),
-                              onChanged: canEditAiSettings
+                              onChanged:
+                                  canEditAiSettings &&
+                                      !_savingAiEnabled &&
+                                      !aiEnabledStatus.isLoading &&
+                                      aiEnabledStatus.asData != null
                                   ? (enabled) =>
                                         unawaited(_setAiEnabled(enabled))
                                   : null,
@@ -1242,16 +1259,24 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
 
   /// 不走 [_runBusy]，避免切換時跳出阻擋遮罩造成設定頁閃爍。
   Future<void> _setAiEnabled(bool enabled) async {
+    if (_savingAiEnabled) return;
+    final session = ref.read(appSessionProvider).session;
+    setState(() => _savingAiEnabled = true);
     try {
-      await ref.read(aiEnabledProvider.notifier).setEnabled(enabled);
+      await ref.read(aiEnabledStatusProvider.notifier).setEnabled(enabled);
     } catch (error) {
-      if (!mounted) return;
+      if (!mounted ||
+          !identical(ref.read(appSessionProvider).session, session)) {
+        return;
+      }
       _showFeedback(
         SettingsFlowFeedback(
           userFacingErrorMessage(error, l10n: context.l10n),
           tone: SettingsFlowFeedbackTone.error,
         ),
       );
+    } finally {
+      if (mounted) setState(() => _savingAiEnabled = false);
     }
   }
 

@@ -19,82 +19,75 @@ final aiSettingsStoreProvider = Provider<AiSettingsStore>(
   ),
 );
 
-/// 「啟用 AI 功能」存於加密 AI 設定。解鎖後讀入；鎖定時保留最後已知值，尚未讀入時視為開啟。
-final aiEnabledProvider = NotifierProvider<AiEnabledController, bool>(
-  AiEnabledController.new,
-);
+/// 解鎖後才讀取該工作階段的加密設定，供需要等待結果的入口使用。
+final aiEnabledStatusProvider =
+    AsyncNotifierProvider<AiEnabledController, bool>(
+      AiEnabledController.new,
+      retry: (_, _) => null,
+    );
 
-class AiEnabledController extends Notifier<bool> {
+final aiEnabledProvider = Provider<bool>((ref) {
+  final status = ref.watch(aiEnabledStatusProvider);
+  return !status.isLoading && status.asData?.value == true;
+});
+
+class AiEnabledController extends AsyncNotifier<bool> {
+  int _sessionRevision = 0;
   int _revision = 0;
   int _savedRevision = 0;
-  bool _savedEnabled = true;
+  bool _savedEnabled = false;
 
-  // 直接讀 appSessionProvider：activeVaultSessionProvider 會在尚未啟動時觸發解鎖流程，
-  // 讀取設定就可能把剛開啟的 session 覆蓋成 unlocking。
   @override
-  bool build() {
-    final revision = ++_revision;
-    _savedRevision = revision - 1;
-    _savedEnabled = true;
-    ref.listen(appSessionProvider, (_, next) {
-      final revision = ++_revision;
-      final UnlockedVaultSession? session = _unlockedSession(next);
-      if (session != null) unawaited(_load(session, revision));
-    });
-    final UnlockedVaultSession? session = _unlockedSession(
-      ref.read(appSessionProvider),
-    );
-    if (session != null) unawaited(_load(session, revision));
-    return true;
+  FutureOr<bool> build() {
+    // 讀取 AI 設定不應觸發日記庫的自動解鎖。
+    final session = ref.watch(appSessionProvider.select(_unlockedSession));
+    final sessionRevision = ++_sessionRevision;
+    _savedEnabled = false;
+    if (session == null) return false;
+    return _load(session, sessionRevision);
   }
 
   static UnlockedVaultSession? _unlockedSession(AppSessionState sessionState) =>
       sessionState.isUnlocked ? sessionState.session : null;
 
-  bool _isCurrent(UnlockedVaultSession session, int revision) =>
+  bool _isCurrentSession(UnlockedVaultSession session, int sessionRevision) =>
       ref.mounted &&
-      revision == _revision &&
+      sessionRevision == _sessionRevision &&
       identical(_unlockedSession(ref.read(appSessionProvider)), session);
 
-  void _recordSavedValue(
-    UnlockedVaultSession session,
-    int revision,
-    bool enabled,
-  ) {
-    if (!ref.mounted ||
-        revision < _savedRevision ||
-        !identical(_unlockedSession(ref.read(appSessionProvider)), session)) {
-      return;
+  Future<bool> _load(UnlockedVaultSession session, int sessionRevision) async {
+    final settings = await ref.read(aiSettingsStoreProvider).read(session);
+    if (_isCurrentSession(session, sessionRevision)) {
+      _savedEnabled = settings.aiEnabled;
+      _savedRevision = _revision;
     }
-    _savedRevision = revision;
-    _savedEnabled = enabled;
+    return settings.aiEnabled;
   }
 
-  Future<void> _load(UnlockedVaultSession session, int revision) async {
-    try {
-      final settings = await ref.read(aiSettingsStoreProvider).read(session);
-      // 舊讀取仍可提供失敗還原的已提交基準，但不能蓋掉較新的已提交值。
-      _recordSavedValue(session, revision, settings.aiEnabled);
-      if (!_isCurrent(session, revision)) return;
-      state = settings.aiEnabled;
-    } on Object {
-      // 讀取失敗時維持上一個已知值，AI 設定頁會回報錯誤。
-    }
-  }
-
-  /// 先更新畫面，寫入失敗時還原。
+  /// 關閉立即生效，開啟須等加密設定保存成功。
   Future<void> setEnabled(bool enabled) async {
-    final UnlockedVaultSession? session = _unlockedSession(
-      ref.read(appSessionProvider),
-    );
+    final session = _unlockedSession(ref.read(appSessionProvider));
     if (session == null) throw StateError('尚未解鎖');
+    final current = state;
+    if (current.isLoading || !current.hasValue || current.hasError) {
+      throw const AiFailure(AiErrorCode.settings);
+    }
+    final sessionRevision = _sessionRevision;
     final revision = ++_revision;
-    state = enabled;
+    if (!enabled) state = const AsyncData(false);
     try {
       await ref.read(aiSettingsStoreProvider).updateAiEnabled(session, enabled);
-      _recordSavedValue(session, revision, enabled);
+      if (!_isCurrentSession(session, sessionRevision)) return;
+      if (revision >= _savedRevision) {
+        _savedRevision = revision;
+        _savedEnabled = enabled;
+      }
+      if (revision == _revision) state = AsyncData(_savedEnabled);
     } on Object {
-      if (_isCurrent(session, revision)) state = _savedEnabled;
+      if (_isCurrentSession(session, sessionRevision) &&
+          revision == _revision) {
+        state = AsyncData(_savedEnabled);
+      }
       rethrow;
     }
   }

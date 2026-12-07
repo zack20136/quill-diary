@@ -17,20 +17,10 @@ import 'package:quill_diary/shared/presentation/private_text_controller.dart';
 
 import '../../helpers/diary_organization/organization_test_scope.dart';
 import '../../helpers/shared/test_l10n.dart';
+import '../../helpers/shared/wait_for_ui.dart';
 import '../../helpers/shared/widget_test_app.dart';
 
 const _field = ValueKey('chat-diary-composer');
-
-Future<void> _waitForUi(WidgetTester tester, bool Function() ready) async {
-  final deadline = DateTime.now().add(const Duration(seconds: 8));
-  while (!ready() && DateTime.now().isBefore(deadline)) {
-    await tester.runAsync(
-      () => Future<void>.delayed(const Duration(milliseconds: 10)),
-    );
-    await tester.pump();
-  }
-  expect(ready(), isTrue, reason: '非同步畫面操作須可完成');
-}
 
 Future<({PrivateTextController composer, FocusNode focus})> _pumpInput(
   WidgetTester tester,
@@ -246,7 +236,7 @@ void main() {
     await tester.tap(create);
     await tester.pumpAndSettle();
     await tester.tap(find.text('儲存'));
-    await _waitForUi(tester, () => !input.composer.text.contains('@'));
+    await waitForUi(tester, () => !input.composer.text.contains('@'));
     await tester.pumpAndSettle();
     expect(input.composer.text, '遇到新朋友');
     expect(input.focus.hasFocus, isTrue);

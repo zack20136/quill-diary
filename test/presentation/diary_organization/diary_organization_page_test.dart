@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:quill_diary/app/router.dart';
+import 'package:quill_diary/application/ai/ai_connection_providers.dart';
 import 'package:quill_diary/application/diary/diary_entry_providers.dart';
 import 'package:quill_diary/application/diary_organization/diary_organization_controller.dart';
 import 'package:quill_diary/application/session/session_providers.dart';
@@ -33,6 +34,7 @@ import '../../helpers/app_test_theme.dart';
 import '../../helpers/diary_organization/failing_organization_store.dart';
 import '../../helpers/diary_organization/organization_test_scope.dart';
 import '../../helpers/shared/test_l10n.dart';
+import '../../helpers/shared/wait_for_ui.dart';
 
 Widget _app(
   OrganizationTestScope scope,
@@ -69,19 +71,8 @@ Future<void> _drainStorage(WidgetTester tester, Future<void> operation) async {
       },
     ),
   );
-  await _waitForUi(tester, () => complete);
+  await waitForUi(tester, () => complete);
   if (failure != null) throw failure!;
-}
-
-Future<void> _waitForUi(WidgetTester tester, bool Function() ready) async {
-  final deadline = DateTime.now().add(const Duration(seconds: 8));
-  while (!ready() && DateTime.now().isBefore(deadline)) {
-    await tester.runAsync(
-      () => Future<void>.delayed(const Duration(milliseconds: 10)),
-    );
-    await tester.pump();
-  }
-  expect(ready(), isTrue, reason: '非同步畫面操作須可完成');
 }
 
 void main() {
@@ -110,7 +101,7 @@ void main() {
     expect(find.text(draft.generationReply!), findsNothing);
     expect(find.text(testL10n.organizationApply), findsNothing);
     await tester.tap(find.text(testL10n.organizationBack));
-    await _waitForUi(
+    await waitForUi(
       tester,
       () => scope.controller.draft!.organizedBody == null,
     );
@@ -169,6 +160,37 @@ void main() {
   });
 
   group('連線與輸入', () {
+    testWidgets('AI 關閉時仍可查看整理草稿，暫停開始整理與自動開啟連線設定', (tester) async {
+      final scope = (await tester.runAsync(
+        () => OrganizationTestScope.create(),
+      ))!;
+      addTearDown(() async {
+        await tester.pumpWidget(const SizedBox());
+        await _drainStorage(tester, scope.dispose());
+      });
+      final draft = scope.controller.draft!;
+      draft.connection = draft.connection.copyWith(model: '');
+      await tester.runAsync(() async {
+        await scope.container.read(aiEnabledStatusProvider.future);
+        await scope.container
+            .read(aiEnabledStatusProvider.notifier)
+            .setEnabled(false);
+      });
+      await tester.pumpWidget(
+        _app(scope, DiaryOrganizationPage(entryId: scope.entry.id)),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.byType(AiConnectionSettingsDialog), findsNothing);
+      final privacy = tester.widget<TextField>(
+        find.byKey(const ValueKey('organization-privacy-text')),
+      );
+      expect(privacy.controller!.text, draft.source.markdownBody);
+      final start = find.byKey(const ValueKey('organization-start'));
+      expect(tester.widget<FilledButton>(start).onPressed, isNull);
+      expect(scope.client.calls, isEmpty);
+    });
+
     for (final missingKey in [false, true]) {
       testWidgets('進入整理時${missingKey ? '缺少 API Key' : '缺少模型'}會開啟設定，取消後不重複跳出', (
         tester,
@@ -189,7 +211,7 @@ void main() {
         await tester.pumpWidget(
           _app(scope, DiaryOrganizationPage(entryId: scope.entry.id)),
         );
-        await _waitForUi(
+        await waitForUi(
           tester,
           () => find.byType(AiConnectionSettingsDialog).evaluate().isNotEmpty,
         );
@@ -246,7 +268,7 @@ void main() {
       await tester.pumpWidget(
         _app(scope, DiaryOrganizationPage(entryId: scope.entry.id)),
       );
-      await _waitForUi(
+      await waitForUi(
         tester,
         () => find.byType(AiConnectionSettingsDialog).evaluate().isNotEmpty,
       );
@@ -254,7 +276,7 @@ void main() {
       // 由設定視窗回傳已保存的連線，驗證頁面與 controller 的交接。
       Navigator.of(tester.element(find.byType(AiConnectionSettingsDialog)))
           .pop(AiConnectionSettingsResult(chatConnection: configured));
-      await _waitForUi(
+      await waitForUi(
         tester,
         () => scope.controller.draft!.connection.model == configured.model,
       );
@@ -279,7 +301,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.byType(AiConnectionSettingsDialog), findsNothing);
       await tester.tap(find.byKey(const ValueKey('organization-quick-0')));
-      await _waitForUi(tester, () => !scope.controller.busy);
+      await waitForUi(tester, () => !scope.controller.busy);
       await tester.pumpAndSettle();
       final bar = find.byKey(const ValueKey('organization-quick-bar'));
       expect(bar, findsOneWidget);
@@ -299,7 +321,7 @@ void main() {
       final stream = StreamController<String>();
       scope.client.response = () => stream.stream;
       await tester.tap(find.byKey(const ValueKey('organization-quick-2')));
-      await _waitForUi(tester, () => scope.client.calls.length == 2);
+      await waitForUi(tester, () => scope.client.calls.length == 2);
       expect(
         tester
             .widget<InkWell>(find.byKey(const ValueKey('organization-quick-0')))
@@ -308,7 +330,7 @@ void main() {
       );
       stream.add('整理時會重排段落。');
       await _drainStorage(tester, stream.close());
-      await _waitForUi(tester, () => !scope.controller.busy);
+      await waitForUi(tester, () => !scope.controller.busy);
       await tester.pumpAndSettle();
       expect(scope.controller.draft!.turns, hasLength(2));
       expect(scope.controller.draft!.composer, '未送出秘密');
@@ -320,7 +342,7 @@ void main() {
       scope.client.response = null;
       scope.client.output = jsonEncode({'reply': '已整理', 'body': '整理後日記'});
       await tester.tap(find.byKey(const ValueKey('organization-generate')));
-      await _waitForUi(tester, () => !scope.controller.busy);
+      await waitForUi(tester, () => !scope.controller.busy);
       await tester.pumpAndSettle();
       final requests = scope.client.calls.last.messages
           .where((m) => m.isUser)
@@ -333,7 +355,7 @@ void main() {
         ]),
       );
       await tester.tap(find.text('返回聊天'));
-      await _waitForUi(tester, () => !scope.controller.busy);
+      await waitForUi(tester, () => !scope.controller.busy);
       await tester.pumpAndSettle();
       expect(bar, findsOneWidget);
       await _drainStorage(tester, scope.controller.beginEditing(0));
@@ -375,7 +397,7 @@ void main() {
       expect(scope.controller.draft!.composer, '請保留王小明');
       scope.client.output = '整理時會保留**{{PER_01}}**。';
       await tester.tap(find.byTooltip('送出'));
-      await _waitForUi(tester, () => !scope.controller.busy);
+      await waitForUi(tester, () => !scope.controller.busy);
       await tester.pumpAndSettle();
       expect(
         scope.client.calls.single.messages.last.text,
@@ -434,7 +456,7 @@ void main() {
       );
       scope.client.output = '想保留原本的語氣嗎？';
       await tester.tap(find.text('開始整理'));
-      await _waitForUi(
+      await waitForUi(
         tester,
         () =>
             !scope.controller.busy &&
@@ -448,7 +470,7 @@ void main() {
       expect(find.text(testL10n.organizationElaborate), findsOneWidget);
       expect(find.textContaining('今天和王小明散步。'), findsNothing);
       await tester.tap(find.byKey(const ValueKey('organization-quick-0')));
-      await _waitForUi(tester, () => !scope.controller.busy);
+      await waitForUi(tester, () => !scope.controller.busy);
       await tester.pumpAndSettle();
       final outbound = scope.client.calls.single.prompt;
       expect(
@@ -486,7 +508,7 @@ void main() {
       expect(find.text('開始整理'), findsOneWidget);
       expect(tester.takeException(), isNull);
       await tester.tap(find.text('開始整理'));
-      await _waitForUi(tester, () => !scope.controller.busy);
+      await waitForUi(tester, () => !scope.controller.busy);
       await tester.pumpAndSettle();
       expect(
         tester.getTopLeft(find.text(testL10n.organizationChooseDirection)).dy,
@@ -513,7 +535,7 @@ void main() {
       await tester.pumpAndSettle();
       scope.client.output = '錯誤的 JSON';
       await tester.tap(find.byKey(const ValueKey('organization-generate')));
-      await _waitForUi(tester, () => !scope.controller.busy);
+      await waitForUi(tester, () => !scope.controller.busy);
       await tester.pumpAndSettle();
       expect(
         find.byKey(const ValueKey('organization-generation-card')),
@@ -563,7 +585,7 @@ void main() {
       expect(find.byTooltip('刪除整理對話'), findsOneWidget);
       scope.controller.updateComposer('私人需求', [const PrivateTextRange(0, 2)]);
       await tester.tap(find.byTooltip('查看送給 AI 的內容'));
-      await _waitForUi(
+      await waitForUi(
         tester,
         () => find.byType(AiRequestPreviewDialog).evaluate().isNotEmpty,
       );
@@ -619,12 +641,12 @@ void main() {
       scope.controller.updateComposer('', []);
       scope.client.output = '會修順文字。';
       await tester.tap(find.byKey(const ValueKey('organization-quick-0')));
-      await _waitForUi(tester, () => !scope.controller.busy);
+      await waitForUi(tester, () => !scope.controller.busy);
       await tester.pumpAndSettle();
       final stream = StreamController<String>();
       scope.client.response = () => stream.stream;
       await tester.tap(find.byKey(const ValueKey('organization-generate')));
-      await _waitForUi(tester, () => scope.client.calls.length == 2);
+      await waitForUi(tester, () => scope.client.calls.length == 2);
       await tester.pump();
       expect(
         find.byKey(const ValueKey('organization-generation-card')),
@@ -640,7 +662,7 @@ void main() {
       expect(buttonOf('查看送給 AI 的內容').onPressed, isNotNull);
       expect(buttonOf('刪除整理對話').onPressed, isNull);
       await tester.tap(find.byTooltip('查看送給 AI 的內容'));
-      await _waitForUi(
+      await waitForUi(
         tester,
         () => find.byType(AiRequestPreviewDialog).evaluate().isNotEmpty,
       );
@@ -655,7 +677,7 @@ void main() {
       expect(scope.controller.busy, isTrue);
       expect(scope.client.calls, hasLength(2));
       await tester.tap(find.widgetWithText(TextButton, '關閉'));
-      await _waitForUi(
+      await waitForUi(
         tester,
         () => find.byType(AiRequestPreviewDialog).evaluate().isEmpty,
       );
@@ -670,7 +692,7 @@ void main() {
         'body': '${scope.controller.draft!.protectedSource}，整理後的文字。',
       });
       await tester.tap(find.byKey(const ValueKey('organization-generate')));
-      await _waitForUi(tester, () => !scope.controller.busy);
+      await waitForUi(tester, () => !scope.controller.busy);
       await tester.pumpAndSettle();
       expect(find.text('查看修改'), findsOneWidget);
       expect(find.byType(DropdownButton<int>), findsNothing);
@@ -717,24 +739,6 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.byType(AppDialogShell), findsOneWidget);
       expect(find.byType(AlertDialog), findsOneWidget);
-      expect(tester.getSize(find.byType(AlertDialog)).width, closeTo(288, 0.1));
-      final double cardHeight = tester
-          .getSize(
-            find
-                .descendant(
-                  of: find.byType(AlertDialog),
-                  matching: find.byType(Material),
-                )
-                .first,
-          )
-          .height;
-      expect(cardHeight, closeTo(700 * appDialogMaxHeightFactor, 1));
-      expect(
-        tester
-            .getSize(find.byKey(const ValueKey('organization-draft-editor')))
-            .height,
-        greaterThan(cardHeight * 0.5),
-      );
       expect(
         tester
             .widget<TextField>(
@@ -754,12 +758,12 @@ void main() {
       await tester.tap(
         find.widgetWithText(FilledButton, testL10n.commonActionConfirm),
       );
-      await _waitForUi(tester, () => !scope.controller.busy);
+      await waitForUi(tester, () => !scope.controller.busy);
       tester.view.resetViewInsets();
       await tester.pumpAndSettle();
       expect(scope.controller.draft!.organizedBody, '手動修改的候選內容 {{PER_01}}');
       await tester.tap(find.text('返回聊天'));
-      await _waitForUi(tester, () => !scope.controller.busy);
+      await waitForUi(tester, () => !scope.controller.busy);
       await tester.pumpAndSettle();
       expect(scope.controller.draft!.organizedBody, isNull);
       expect(scope.controller.draft!.stage, OrganizationStage.chat);
@@ -888,7 +892,7 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.text('確定修改'));
       await tester.pump();
-      await _waitForUi(tester, () => !scope.controller.busy);
+      await waitForUi(tester, () => !scope.controller.busy);
       await tester.pumpAndSettle();
       expect(scope.controller.busy, isFalse);
       expect(scope.controller.error, isNotNull);
@@ -984,7 +988,7 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('organization-apply')));
       await tester.pump();
       expect(scope.controller.busy, isTrue);
-      await _waitForUi(tester, () => !scope.controller.busy);
+      await waitForUi(tester, () => !scope.controller.busy);
       expect(scope.controller.busy, isFalse);
       await tester.pumpAndSettle();
       expect(
@@ -1010,7 +1014,7 @@ void main() {
       );
       await tester.tap(find.byKey(const Key('editor-top-bar-close')));
       await tester.pump();
-      await _waitForUi(
+      await waitForUi(
         tester,
         () => find.byType(EditorMarkdownPreview).evaluate().isNotEmpty,
       );

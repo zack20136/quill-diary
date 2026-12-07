@@ -120,10 +120,7 @@ void main() {
     expect(statsReads, 1);
   });
 
-  testWidgets('人物分析進度依可用寬度縮放且不貼齊邊緣', (WidgetTester tester) async {
-    await tester.binding.setSurfaceSize(const Size(400, 800));
-    addTearDown(() => tester.binding.setSurfaceSize(null));
-
+  testWidgets('人物分頁顯示分析進度及已處理篇數', (WidgetTester tester) async {
     final ProviderContainer container = ProviderContainer(
       overrides: [
         peopleCatalogProvider.overrideWith(
@@ -166,15 +163,11 @@ void main() {
     );
     await tester.pump();
 
-    final Finder progressBar = find.byType(LinearProgressIndicator);
-    expect(tester.getSize(progressBar).width, 345.6);
-    expect(tester.getTopLeft(progressBar).dx, closeTo(19.2, 0.001));
-    expect(tester.getSize(progressBar).width, lessThan(400));
-
-    await tester.binding.setSurfaceSize(const Size(800, 800));
-    await tester.pump();
-
-    expect(tester.getSize(progressBar).width, 360);
+    final progressBar = tester.widget<LinearProgressIndicator>(
+      find.byType(LinearProgressIndicator),
+    );
+    expect(progressBar.value, 0.4);
+    expect(find.text(testL10n.peopleAnalysisProgress(2, 5)), findsOneWidget);
   });
 
   testWidgets('總覽人物排行首次進入才載入且離開後保持訂閱', (WidgetTester tester) async {

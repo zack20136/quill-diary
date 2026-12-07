@@ -1,7 +1,10 @@
 import 'dart:io';
 
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:quill_diary/application/ai/ai_connection_providers.dart';
+import 'package:quill_diary/application/session/session_providers.dart';
 import 'package:quill_diary/application/session/session_state.dart';
 import 'package:quill_diary/domain/recovery/kdf_descriptor.dart';
 import 'package:quill_diary/domain/recovery/recovery_metadata.dart';
@@ -14,7 +17,9 @@ import 'package:quill_diary/shared/presentation/widgets/recovery_key_text_field.
 import 'package:url_launcher_platform_interface/link.dart';
 import 'package:url_launcher_platform_interface/url_launcher_platform_interface.dart';
 
+import '../../helpers/ai/ai_test_helpers.dart';
 import '../../helpers/presentation/settings/settings_test_scope.dart';
+import '../../helpers/session/fixed_app_session.dart';
 import '../../helpers/shared/test_l10n.dart';
 import '../../helpers/storage/fake_vault_transfer_services.dart';
 
@@ -115,11 +120,21 @@ void main() {
   ]) {
     testWidgets(label, (tester) async {
       await tester.pumpWidget(
-        settingsTestScope(
-          sessionState: sessionState,
-          recoveryMetadata: metadata,
-          driveConnectionState: connectedState,
-          child: const SettingsPage(),
+        ProviderScope(
+          overrides: [
+            appSessionProvider.overrideWith(
+              () => FixedAppSession(sessionState),
+            ),
+            aiSettingsStoreProvider.overrideWithValue(
+              OverviewAiSettingsStore(),
+            ),
+          ],
+          child: settingsTestScope(
+            sessionState: sessionState,
+            recoveryMetadata: metadata,
+            driveConnectionState: connectedState,
+            child: const SettingsPage(),
+          ),
         ),
       );
       await tester.pumpAndSettle();

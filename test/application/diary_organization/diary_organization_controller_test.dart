@@ -168,13 +168,17 @@ void main() {
       final controller = scope.controller;
       await controller.startChat();
       controller.updateComposer('私人整理需求', [const PrivateTextRange(0, 2)]);
-      await scope.container.read(aiEnabledProvider.notifier).setEnabled(false);
+      await scope.container
+          .read(aiEnabledStatusProvider.notifier)
+          .setEnabled(false);
       await controller.sendMessage();
       await controller.generateDraft();
       expect(controller.draft!.composer, '私人整理需求');
       expect(controller.draft!.composerRanges.single.end, 2);
       expect(scope.client.calls, isEmpty);
-      await scope.container.read(aiEnabledProvider.notifier).setEnabled(true);
+      await scope.container
+          .read(aiEnabledStatusProvider.notifier)
+          .setEnabled(true);
       expect(scope.client.calls, isEmpty);
     });
 

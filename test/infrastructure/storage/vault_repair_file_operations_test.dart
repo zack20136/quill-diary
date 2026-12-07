@@ -76,4 +76,81 @@ void main() {
     expect(result, VaultRepairCopyResult.targetExists);
     expect(await target.readAsBytes(), <int>[9]);
   });
+
+  test('更名短暫遭拒時重試並提交已驗證的副本', () async {
+    final source = File(p.join(tempDirectory.path, 'source.enc'));
+    final target = File(p.join(tempDirectory.path, 'target.enc'));
+    await source.writeAsBytes([1, 2, 3]);
+    var firstAttempt = true;
+    final operations = _ControlledRenameOperations((_, target) {
+      if (!firstAttempt) return;
+      firstAttempt = false;
+      throw _accessDenied(target);
+    });
+
+    final result = await operations.copyAtomicallyIfAbsent(
+      sourcePath: source.path,
+      targetPath: target.path,
+      validate: (path) async => (await File(path).readAsBytes()).length == 3,
+    );
+
+    expect(result, VaultRepairCopyResult.copied);
+    expect(await target.readAsBytes(), [1, 2, 3]);
+  });
+
+  test('重試更名前保留其他操作寫入的目的檔', () async {
+    final source = File(p.join(tempDirectory.path, 'source.enc'));
+    final target = File(p.join(tempDirectory.path, 'target.enc'));
+    await source.writeAsBytes([1]);
+    final operations = _ControlledRenameOperations((_, target) {
+      target.writeAsBytesSync([9], flush: true);
+      throw _accessDenied(target);
+    });
+
+    final result = await operations.copyAtomicallyIfAbsent(
+      sourcePath: source.path,
+      targetPath: target.path,
+      validate: (_) async => true,
+    );
+
+    expect(result, VaultRepairCopyResult.targetExists);
+    expect(await target.readAsBytes(), [9]);
+    expect(await source.readAsBytes(), [1]);
+  });
+
+  test('更名持續遭拒時回報錯誤並清除本次未完成的檔案', () async {
+    final source = File(p.join(tempDirectory.path, 'source.enc'));
+    final target = File(p.join(tempDirectory.path, 'target.enc'));
+    await source.writeAsBytes([1]);
+    final operations = _ControlledRenameOperations((_, target) {
+      throw _accessDenied(target);
+    });
+
+    await expectLater(
+      operations.copyAtomicallyIfAbsent(
+        sourcePath: source.path,
+        targetPath: target.path,
+        validate: (_) async => true,
+      ),
+      throwsA(isA<PathAccessException>()),
+    );
+
+    expect(tempDirectory.listSync().map((file) => file.path), [source.path]);
+    expect(await source.readAsBytes(), [1]);
+  });
+}
+
+PathAccessException _accessDenied(File target) =>
+    PathAccessException(target.path, const OSError('存取被拒', 5));
+
+class _ControlledRenameOperations extends VaultRepairFileOperations {
+  const _ControlledRenameOperations(this.beforeRename);
+
+  final void Function(File temporary, File target) beforeRename;
+
+  @override
+  void renameVerifiedCopy(File temporary, File target) {
+    beforeRename(temporary, target);
+    super.renameVerifiedCopy(temporary, target);
+  }
 }

@@ -5,16 +5,8 @@ import 'package:quill_diary/application/session/session_state.dart';
 import 'package:quill_diary/application/vault/vault_providers.dart';
 import 'package:quill_diary/domain/security/unlocked_vault_session.dart';
 
+import '../../session/fixed_app_session.dart';
 import '../../vault/fake_entry_index_vault_repository.dart';
-
-class _HomeTestAppSession extends AppSessionController {
-  _HomeTestAppSession(this.initial);
-
-  final AppSessionState initial;
-
-  @override
-  AppSessionState build() => initial;
-}
 
 class MutableHomeTestAppSession extends AppSessionController {
   MutableHomeTestAppSession(this.initial);
@@ -40,14 +32,10 @@ ProviderContainer buildUnlockedHomeContainer(
     trustedDevice: true,
     recoveryWrapKey: const <int>[1, 2, 3],
   );
-  final AppSessionState sessionState = AppSessionState(
-    status: AppLockStatus.unlocked,
-    session: session,
-  );
   return ProviderContainer(
     overrides: [
       vaultRepositoryProvider.overrideWithValue(repository),
-      appSessionProvider.overrideWith(() => _HomeTestAppSession(sessionState)),
+      appSessionProvider.overrideWith(() => FixedAppSession.unlocked(session)),
       effectiveAppSessionProvider.overrideWith(
         (Ref ref) async => ref.watch(appSessionProvider),
       ),

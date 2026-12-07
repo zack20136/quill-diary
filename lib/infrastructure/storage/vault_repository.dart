@@ -134,13 +134,13 @@ class VaultRepository {
     _pathStrategy,
     _cryptoService,
   );
-  UnlockedVaultSession? _tagCatalogSession;
+  UnlockedVaultSession? _openVaultSession;
   final ValueNotifier<bool> tagCatalogNeedsRetry = ValueNotifier(false);
 
   UnlockedVaultSession get _requireTagCatalogSession =>
-      _tagCatalogSession ?? (throw StateError('標籤目錄需要已解鎖的日記庫'));
+      _openVaultSession ?? (throw StateError('標籤目錄需要已解鎖的日記庫'));
 
-  UnlockedVaultSession? get unlockedSessionForBackup => _tagCatalogSession;
+  UnlockedVaultSession? get unlockedSessionForBackup => _openVaultSession;
 
   Future<List<TagCatalogItem>> _readTagCatalog() async {
     try {
@@ -164,7 +164,7 @@ class VaultRepository {
   Future<Map<String, Uint8List>> prepareTagCatalogBackup({
     required bool preservation,
   }) async {
-    if (_tagCatalogSession == null &&
+    if (_openVaultSession == null &&
         !File(await _pathStrategy.tagCatalogPath()).existsSync() &&
         !File(await _pathStrategy.legacyTagCatalogPath()).existsSync()) {
       return {};
@@ -182,6 +182,8 @@ class VaultRepository {
   }
 
   Future<void> _mutationTail = Future<void>.value();
+  final _activeIndexReads = <Future<void>>{};
+  Completer<void>? _restoreIndexSwitch;
 
   RecoveryMetadata? _cachedRecoveryMetadata;
 
@@ -652,7 +654,7 @@ class VaultRepository {
       await _setRewrapState(inProgress: false);
       await _backupStatus.setBackupRequirement(newIdentity);
       await _deleteRecoveryRotationPending();
-      _tagCatalogSession = updatedSession;
+      _openVaultSession = updatedSession;
 
       return RecoverySetupResult(
         recoveryKey: recoveryKey,
@@ -752,37 +754,37 @@ class VaultRepository {
   Future<List<DiaryEntrySummary>> listEntries({
     String? searchQuery,
     DateOnly? date,
-  }) {
-    return _requireOpenIndex().listEntries(
-      searchQuery: searchQuery,
-      date: date,
-    );
-  }
+  }) => _readLiveIndex(
+    () => _requireOpenIndex().listEntries(searchQuery: searchQuery, date: date),
+  );
 
-  Future<List<DiaryEntrySummary>> listEntriesForMonth(DateTime month) {
-    return _requireOpenIndex().listEntriesForMonth(month);
-  }
+  Future<List<DiaryEntrySummary>> listEntriesForMonth(DateTime month) =>
+      _readLiveIndex(() => _requireOpenIndex().listEntriesForMonth(month));
 
   Future<List<DiaryEntrySummary>> listEntriesForDateRange({
     required DateOnly firstDate,
     required DateOnly lastDate,
-  }) {
-    return _requireOpenIndex().listEntriesForDateRange(
+  }) => _readLiveIndex(
+    () => _requireOpenIndex().listEntriesForDateRange(
       firstDate: firstDate,
       lastDate: lastDate,
-    );
-  }
+    ),
+  );
 
-  Future<({DateOnly earliest, DateOnly latest})?> entryDateBounds() {
-    return _requireOpenIndex().entryDateBounds();
-  }
+  Future<({DateOnly earliest, DateOnly latest})?> entryDateBounds() =>
+      _readLiveIndex(() => _requireOpenIndex().entryDateBounds());
 
   Future<DiaryEntry?> loadEntry(
     UnlockedVaultSession session,
     EntryId entryId,
+  ) => _readLiveIndex(() => _loadEntry(session, entryId), session: session);
+
+  Future<DiaryEntry?> _loadEntry(
+    UnlockedVaultSession session,
+    EntryId entryId,
   ) async {
-    final DiaryEntrySummary? indexRecord = await _requireOpenIndex()
-        .getEntryById(entryId);
+    final index = _requireOpenIndex();
+    final DiaryEntrySummary? indexRecord = await index.getEntryById(entryId);
     if (indexRecord == null) {
       return null;
     }
@@ -803,12 +805,16 @@ class VaultRepository {
     final DiaryEntry entry = _frontMatterCodec
         .decode(markdown)
         .copyWith(vaultId: indexRecord.vaultId);
-    return _entryWithIndexedAttachmentIds(entry);
+    return _entryWithIndexedAttachmentIds(index, entry);
   }
 
-  Future<DiaryEntry> _entryWithIndexedAttachmentIds(DiaryEntry entry) async {
-    final List<AssetAttachment> attachments = await _requireOpenIndex()
-        .attachmentsForEntry(entry.id);
+  Future<DiaryEntry> _entryWithIndexedAttachmentIds(
+    IndexDatabase index,
+    DiaryEntry entry,
+  ) async {
+    final List<AssetAttachment> attachments = await index.attachmentsForEntry(
+      entry.id,
+    );
     if (attachments.isEmpty) {
       return entry;
     }
@@ -823,9 +829,8 @@ class VaultRepository {
     return entry.copyWith(attachmentIds: indexedIds);
   }
 
-  Future<List<AssetAttachment>> loadAttachments(EntryId entryId) {
-    return _requireOpenIndex().attachmentsForEntry(entryId);
-  }
+  Future<List<AssetAttachment>> loadAttachments(EntryId entryId) =>
+      _readLiveIndex(() => _requireOpenIndex().attachmentsForEntry(entryId));
 
   Future<List<TagCatalogItem>> listTagCatalog() =>
       runVaultMutation(_readTagCatalog);
@@ -1379,9 +1384,8 @@ class VaultRepository {
     await _writeEncryptedManifest(session, metadata);
   }
 
-  Future<List<DiaryEntrySummary>> searchEntries(String query) {
-    return _requireOpenIndex().searchEntries(query);
-  }
+  Future<List<DiaryEntrySummary>> searchEntries(String query) =>
+      _readLiveIndex(() => _requireOpenIndex().searchEntries(query));
 
   Future<VaultRepairSummary?> readLastRepairSummary() =>
       _repair.readLastRepairSummary();
@@ -2359,15 +2363,43 @@ class VaultRepository {
     return completer.future;
   }
 
-  Future<void> closeUnlockedResources() async {
-    // 鎖定時的最後一次暫存仍需要索引，先完成已排入的寫入再關閉。
-    await _mutationTail;
-    await _closeResources();
+  Future<T> _readLiveIndex<T>(
+    Future<T> Function() operation, {
+    UnlockedVaultSession? session,
+  }) async {
+    while (_restoreIndexSwitch != null) {
+      await _restoreIndexSwitch!.future;
+    }
+    final currentSession = _openVaultSession;
+    if (currentSession == null) {
+      throw StateError('索引資料庫尚未開啟。');
+    }
+    if (session != null &&
+        (session.vaultId != currentSession.vaultId ||
+            !listEquals(
+              session.recoveryWrapKey,
+              currentSession.recoveryWrapKey,
+            ))) {
+      throw StateError('索引與日記庫身分不符。');
+    }
+
+    final completed = Completer<void>();
+    _activeIndexReads.add(completed.future);
+    try {
+      return await operation();
+    } finally {
+      _activeIndexReads.remove(completed.future);
+      completed.complete();
+    }
   }
 
+  // 鎖定時的最後一次暫存仍需要索引，先完成已排入的寫入再關閉。
+  Future<void> closeUnlockedResources() => runVaultMutation(_closeResources);
+
   Future<void> _closeResources() async {
-    _tagCatalogSession = null;
+    _openVaultSession = null;
     await _people.closeUnlockedResources();
+    await Future.wait(_activeIndexReads);
     await _indexDatabaseManager.close();
   }
 
@@ -2376,8 +2408,10 @@ class VaultRepository {
     VaultRestoreTransaction transaction,
     UnlockedVaultSession session,
   ) async {
-    final oldSession = _tagCatalogSession;
+    final oldSession = _openVaultSession;
     final oldTagCatalogNeedsRetry = tagCatalogNeedsRetry.value;
+    // 新索引會在提交前先開啟，查詢須等待交易提交或回復舊庫。
+    final switching = _restoreIndexSwitch = Completer<void>();
     try {
       try {
         await _closeResources();
@@ -2399,6 +2433,9 @@ class VaultRepository {
         await _openIndexForSession(oldSession, allowRebuild: false);
       }
       rethrow;
+    } finally {
+      _restoreIndexSwitch = null;
+      switching.complete();
     }
   }
 
@@ -2528,7 +2565,7 @@ class VaultRepository {
   ) async {
     final local = await readRecoveryMetadata();
     if (local?.hasSameRecoveryGenerationAs(backup) != true) return null;
-    final active = _tagCatalogSession;
+    final active = _openVaultSession;
     if (active?.canUseRecovery == true && active!.vaultId == backup.vaultId) {
       return active;
     }
@@ -2847,28 +2884,40 @@ class VaultRepository {
   ) => _people.reorderRelationshipTypes(session, orderedIds);
 
   Future<void> ensurePeopleAnalyticsReady(UnlockedVaultSession session) =>
-      _people.ensurePeopleAnalyticsReady(session);
+      _readLiveIndex(
+        () => _people.ensurePeopleAnalyticsReady(session),
+        session: session,
+      );
 
   Future<Map<PersonId, PersonMentionStats>> allPersonMentionStats(
     UnlockedVaultSession session, {
     DateTime? now,
-  }) => _people.allPersonMentionStats(session, now: now);
+  }) => _readLiveIndex(
+    () => _people.allPersonMentionStats(session, now: now),
+    session: session,
+  );
 
   Future<List<DiaryEntrySummary>> relatedEntriesForPerson(
     UnlockedVaultSession session,
     PersonId personId,
-  ) => _people.relatedEntriesForPerson(session, personId);
+  ) => _readLiveIndex(
+    () => _people.relatedEntriesForPerson(session, personId),
+    session: session,
+  );
 
   Future<List<PersonScopedMentionRank>> topMentionedPeople(
     UnlockedVaultSession session, {
     required int limit,
     String? yearPrefix,
     String? monthPrefix,
-  }) => _people.topMentionedPeople(
-    session,
-    limit: limit,
-    yearPrefix: yearPrefix,
-    monthPrefix: monthPrefix,
+  }) => _readLiveIndex(
+    () => _people.topMentionedPeople(
+      session,
+      limit: limit,
+      yearPrefix: yearPrefix,
+      monthPrefix: monthPrefix,
+    ),
+    session: session,
   );
 
   @visibleForTesting
@@ -2884,7 +2933,7 @@ class VaultRepository {
       session,
       allowRebuild: allowRebuild,
     );
-    _tagCatalogSession = session;
+    _openVaultSession = session;
   }
 
   IndexDatabase _requireOpenIndex() => _indexDatabaseManager.requireOpen();

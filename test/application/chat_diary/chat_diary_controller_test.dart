@@ -167,7 +167,7 @@ void main() {
       };
       final generating = controller.generate(testZhL10n);
       await started.future;
-      await container.read(aiEnabledProvider.notifier).setEnabled(false);
+      await container.read(aiEnabledStatusProvider.notifier).setEnabled(false);
       await container.pump();
       expect(controller.busy, isFalse);
       expect(client.closed, isTrue);
@@ -180,7 +180,7 @@ void main() {
         (await store.load(chat.id, setup.session))!.generatedEntryId,
         isNull,
       );
-      await container.read(aiEnabledProvider.notifier).setEnabled(true);
+      await container.read(aiEnabledStatusProvider.notifier).setEnabled(true);
       expect(clientConfigs, hasLength(1));
       expect(controller.busy, isFalse);
     });

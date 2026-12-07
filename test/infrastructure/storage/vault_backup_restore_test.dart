@@ -97,7 +97,7 @@ void main() {
     );
   });
 
-  test('還原切換時初始化等待交易完成，新庫可直接讀取', () async {
+  test('還原切換時初始化與索引查詢等待提交，新庫可直接讀取', () async {
     final setup = await harness.repository.setupRecoveryKey();
     final id = await harness.saveSimpleEntry(
       setup,
@@ -121,21 +121,28 @@ void main() {
     final initialize = harness.repository.initialize().then(
       (_) => initialized = true,
     );
+    var queried = false;
+    final summaries = harness.repository.listEntries().then((entries) {
+      queried = true;
+      return entries;
+    });
     try {
       await Future<void>.delayed(Duration.zero);
       expect(initialized, isFalse);
+      expect(queried, isFalse);
     } finally {
       finishOpening.complete();
     }
     final session = await restore;
     await initialize;
+    expect((await summaries).map((entry) => entry.id), [id]);
     expect(
       (await harness.repository.loadEntry(session, id))?.markdownBody,
       '備份本文',
     );
   });
 
-  test('新庫啟用失敗時保留原日記並重新開啟原索引', () async {
+  test('新庫啟用失敗時並行查詢等待回復後讀回原日記', () async {
     final setup = await harness.repository.setupRecoveryKey();
     final backup = File(p.join(harness.tempDir.path, 'restore.zip'));
     await archiveIo.backup.writeBackupZip(backup);
@@ -146,16 +153,62 @@ void main() {
       markdownBody: '保留本文',
     );
     final manager = harness.indexDatabaseManager as _RestoreIndexManager;
-    manager.afterRestoreOpen = () async => throw StateError('新工作階段無法開啟');
+    final opening = Completer<void>();
+    final failOpening = Completer<void>();
+    manager.afterRestoreOpen = () async {
+      opening.complete();
+      await failOpening.future;
+      throw StateError('新工作階段無法開啟');
+    };
 
-    await expectLater(
+    final failedRestore = expectLater(
       archiveIo.backup.restoreBackupZip(backup),
       throwsStateError,
     );
+    await Future.any([opening.future, failedRestore]);
+    final summaries = harness.repository.listEntries();
+    final entry = harness.repository.loadEntry(setup.session, id);
+    failOpening.complete();
+    await failedRestore;
+
+    expect((await summaries).map((entry) => entry.id), [id]);
+    expect((await entry)?.markdownBody, '保留本文');
+  });
+
+  test('還原舊金鑰的備份時，上一個工作階段的人物分析不能重開索引', () async {
+    final setup = await harness.repository.setupRecoveryKey();
+    final id = await harness.saveSimpleEntry(setup, markdownBody: '備份本文');
+    final backup = File(p.join(harness.tempDir.path, 'restore.zip'));
+    await archiveIo.backup.writeBackupZip(backup);
+    final verifiedKey = await archiveIo.backup.verifyBackupRecoveryKey(
+      backup,
+      setup.recoveryKey,
+    );
+    final rotated = await harness.rotateRecoveryKey(setup.session);
+
+    final opening = Completer<void>();
+    final finishOpening = Completer<void>();
+    final manager = harness.indexDatabaseManager as _RestoreIndexManager;
+    manager.afterRestoreOpen = () {
+      opening.complete();
+      return finishOpening.future;
+    };
+    final restore = archiveIo.backup.restoreBackupZip(
+      backup,
+      verifiedKey: verifiedKey,
+    );
+    await Future.any([opening.future, restore]);
+    final staleAnalysis = expectLater(
+      harness.repository.ensurePeopleAnalyticsReady(rotated.session),
+      throwsStateError,
+    );
+    finishOpening.complete();
+    final restored = await restore;
+    await staleAnalysis;
 
     expect(
-      (await harness.repository.loadEntry(setup.session, id))?.markdownBody,
-      '保留本文',
+      (await harness.repository.loadEntry(restored, id))?.markdownBody,
+      '備份本文',
     );
   });
 

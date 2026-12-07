@@ -1,6 +1,7 @@
 import 'dart:io';
 import 'dart:math';
 
+import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 import 'package:quill_diary/domain/security/unlocked_vault_session.dart';
 import 'package:quill_diary/infrastructure/crypto/crypto_service.dart';
@@ -105,20 +106,32 @@ class VaultRepairFileOperations {
       }
       try {
         await target.create(exclusive: true);
-        ownsReservation = true;
-        await target.writeAsBytes(reservationMarker, flush: true);
       } on FileSystemException {
-        if (target.existsSync()) return VaultRepairCopyResult.targetExists;
-        rethrow;
+        if (!target.existsSync()) rethrow;
+        return VaultRepairCopyResult.targetExists;
       }
-      await temporary.rename(targetPath);
-      ownsReservation = false;
-      return VaultRepairCopyResult.copied;
-    } finally {
-      if (ownsReservation && target.existsSync()) {
+      ownsReservation = true;
+      await target.writeAsBytes(reservationMarker, flush: true);
+      for (var attempt = 0; ; attempt++) {
         try {
-          if (_sameBytes(await target.readAsBytes(), reservationMarker)) {
-            await target.delete();
+          if (!_matchesReservation(target, reservationMarker)) {
+            return VaultRepairCopyResult.targetExists;
+          }
+          renameVerifiedCopy(temporary, target);
+          ownsReservation = false;
+          return VaultRepairCopyResult.copied;
+        } on PathAccessException catch (error) {
+          // Windows 可能短暫占用剛寫入或讀取的檔案。
+          final code = error.osError?.errorCode;
+          if (attempt >= 4 || (code != 5 && code != 32 && code != 33)) rethrow;
+          await Future<void>.delayed(Duration(milliseconds: 40 << attempt));
+        }
+      }
+    } finally {
+      if (ownsReservation) {
+        try {
+          if (_matchesReservation(target, reservationMarker)) {
+            target.deleteSync();
           }
         } on FileSystemException {
           // 無法確認仍是本次保留檔時維持原狀，避免誤刪外部寫入。
@@ -127,6 +140,15 @@ class VaultRepairFileOperations {
       if (temporary.existsSync()) await temporary.delete();
     }
   }
+
+  @protected
+  void renameVerifiedCopy(File temporary, File target) {
+    temporary.renameSync(target.path);
+  }
+
+  bool _matchesReservation(File target, List<int> marker) =>
+      target.lengthSync() == marker.length &&
+      _sameBytes(target.readAsBytesSync(), marker);
 
   Future<VaultRepairDeleteResult> deleteIfValid({
     required String path,
